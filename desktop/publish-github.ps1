@@ -8,6 +8,12 @@ $desktopDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $desktopDir
 Set-Location $rootDir
 
+# Prefer already-installed user-level portable Git & GitHub CLI (no admin required)
+$portableGitBin = "$env:LOCALAPPDATA\Programs\git-portable\cmd"
+$portableGhBin  = "$env:LOCALAPPDATA\Programs\gh-portable\bin"
+if (Test-Path $portableGitBin) { $env:Path = "$portableGitBin;$env:Path" }
+if (Test-Path $portableGhBin)  { $env:Path = "$portableGhBin;$env:Path" }
+
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Write-Host 'Git not found. Installing Git via winget...' -ForegroundColor Yellow
     winget install --id Git.Git -e --source winget --accept-source-agreements --accept-package-agreements
