@@ -1,0 +1,18 @@
+# Secrets & local runtime data (NEVER commit!)
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.master.key
+*.log
+
+# Node & OS
+node_modules/
+.DS_Store
+Thumbs.db
+*.tmp
+dist/
+coverage/

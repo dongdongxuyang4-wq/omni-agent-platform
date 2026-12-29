@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "omni_invoke_bridge",
+    "arguments": {
+      "bridgeId": "deepseek-harness",
+      "caller": "codex",
+      "callChain": ["antigravity", "codex"],
+      "targetSubModel": "deepseek-v4-reasoner",
+      "prompt": "Audit this patch for subtle race conditions."
+    }
+  }
+}

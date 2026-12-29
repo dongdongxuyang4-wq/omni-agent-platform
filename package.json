@@ -1,0 +1,31 @@
+{
+  "name": "omni-agent-platform",
+  "version": "5.0.0",
+  "description": "Unified Multi-Model AI Agent API & Orchestration Platform combining the strengths of Codex, Antigravity, Claude Code, DeepSeek Harness, and Grok Build.",
+  "type": "module",
+  "main": "src/server.mjs",
+  "bin": {
+    "omni": "./bin/omni.mjs"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "cli": "node bin/omni.mjs",
+    "test": "node --test tests/platform.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "keywords": [
+    "ai-agent",
+    "multi-model",
+    "orchestration",
+    "mcp",
+    "codex",
+    "claude-code",
+    "antigravity",
+    "deepseek-harness",
+    "grok-build"
+  ],
+  "license": "MIT"
+}

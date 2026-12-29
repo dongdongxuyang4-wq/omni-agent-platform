@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniAgent Ω — 多模型 AI 娘协同指挥舱</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Soft Aurora Ambient Background -->
+  <div class="ambient-bg" aria-hidden="true">
+    <span class="orb orb-1"></span>
+    <span class="orb orb-2"></span>
+    <span class="orb orb-3"></span>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Sleek Glass Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/avatars/kimi-av.png" alt="OmniAgent" class="brand-avatar" />
+        <div class="brand-text">
+          <div class="brand-name">OmniAgent</div>
+          <div class="brand-sub">AI 娘协同指挥舱 v3.0</div>
+        </div>
+      </div>
+
+      <button id="btn-cmd-k" class="cmd-trigger" title="快捷指令 (Ctrl+K)">
+        <span>⌘ 快捷指令</span>
+        <kbd>Ctrl+K</kbd>
+      </button>
+
+      <nav class="nav">
+        <div class="nav-group-label">协同核心</div>
+        <button class="nav-item active" data-view="orchestrator">
+          <span class="nav-icon">◈</span> 协同指挥舱
+        </button>
+        <button class="nav-item" data-view="squad">
+          <span class="nav-icon">✦</span> AI 娘档案室
+          <span class="nav-pill">8</span>
+        </button>
+        <button class="nav-item" data-view="theater">
+          <span class="nav-icon">🎭</span> 群聊剧场
+        </button>
+        <button class="nav-item" data-view="workflows">
+          <span class="nav-icon">🧩</span> 工作流画布
+        </button>
+        <button class="nav-item" data-view="bridges">
+          <span class="nav-icon">⇄</span> 跨订阅制桥接
+        </button>
+
+        <div class="nav-group-label">观察与扩展</div>
+        <button class="nav-item" data-view="analytics">
+          <span class="nav-icon">📊</span> 效能与省钱大盘
+        </button>
+        <button class="nav-item" data-view="logs">
+          <span class="nav-icon">📜</span> 实时日志
+        </button>
+        <button class="nav-item" data-view="trajectory">
+          <span class="nav-icon">≡</span> 轨迹回放 / 分叉
+        </button>
+        <button class="nav-item" data-view="models">
+          <span class="nav-icon">◎</span> 模型与密钥箱
+        </button>
+        <button class="nav-item" data-view="plugins">
+          <span class="nav-icon">⬡</span> 插件微内核
+        </button>
+        <button class="nav-item" data-view="mcp">
+          <span class="nav-icon">⌘</span> MCP 与配置导入
+        </button>
+        <button class="nav-item" data-view="api">
+          <span class="nav-icon">&gt;_</span> API 网关与定时
+        </button>
+        <button class="nav-item" data-view="matrix">
+          <span class="nav-icon">⊞</span> 五平台融合矩阵
+        </button>
+      </nav>
+
+      <!-- Mini Squad Presence Strip -->
+      <div class="sidebar-squad">
+        <div class="sidebar-squad-title">在线 AI 娘小队</div>
+        <div class="mini-avatar-stack" id="sidebar-avatar-stack">
+          <img src="/avatars/deepseek-av.png" title="DeepSeek 鲸鱼娘" alt="DeepSeek" />
+          <img src="/avatars/claude-av.png" title="Claude 橙发大小姐" alt="Claude" />
+          <img src="/avatars/codex-av.png" title="GPT/Codex 白龙娘" alt="Codex" />
+          <img src="/avatars/gemini-av.png" title="Gemini 双子星哈基米" alt="Gemini" />
+          <img src="/avatars/grok-av.png" title="Grok 金发小恶魔" alt="Grok" />
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="status-dot-row">
+          <span id="sse-dot" class="dot offline"></span>
+          <span id="sse-status">连接实时流...</span>
+        </div>
+        <div class="health-mini" id="health-mini">初始化中...</div>
+        <div class="footer-actions">
+          <button id="btn-art-mode" class="icon-btn" title="切换 Q 版 / 成年立绘">🎀 Q版</button>
+          <button id="btn-theme-toggle" class="icon-btn" title="切换深浅主题">◐ 主题</button>
+          <button id="btn-shutdown" class="icon-btn danger-hover" title="优雅停止服务">⏻</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Stage -->
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title-block">
+          <h1 id="page-title">协同指挥舱</h1>
+          <p id="page-subtitle" class="subtitle">点击编队头像即可换人，发送指令让多位 AI 娘携专属模型协同作战</p>
+        </div>
+        <div class="topbar-actions">
+          <select id="global-session-select" class="pill-select" title="切换会话"></select>
+          <button id="btn-session-settings" class="btn btn-soft btn-sm">⚙ 设置</button>
+          <button id="btn-new-session" class="btn btn-glow btn-sm">+ 新建会话</button>
+        </div>
+      </header>
+
+      <!-- VIEW 1: Orchestrator Command Deck -->
+      <section id="view-orchestrator" class="view active">
+        <!-- Hero Banner with Mascot & Squad Formation Dock -->
+        <div class="hero-deck">
+          <div class="mascot-card" id="mascot-card" title="点我切换 AI 娘小队语音彩蛋~">
+            <div class="mascot-portrait-wrap">
+              <img src="/avatars/deepseek-av.png" alt="鲸鱼娘" class="mascot-portrait" />
+              <span class="mascot-live-ring"></span>
+            </div>
+            <div class="mascot-speech">
+              <div class="mascot-name-row">
+                <span class="mascot-name">AI 娘协同小队 · 总控台</span>
+                <span class="chip chip-indigo">原版二创 · ZipZipPipe</span>
+              </div>
+              <p id="mascot-quote">「大肥鱼报到！今天的 AI 娘小队已经全员待命，把任务交给我们协同搞定吧~」</p>
+            </div>
+          </div>
+
+          <!-- 4-Slot Interactive Squad Formation Dock -->
+          <div class="squad-dock">
+            <div class="squad-dock-head">
+              <div class="squad-dock-title">出击编队 · 点击换人</div>
+              <div class="preset-bar">
+                <button class="preset-chip" data-preset="economy" title="DeepSeek + Gemini Flash 极致省钱">💸 省钱队</button>
+                <button class="preset-chip" data-preset="flagship" title="Claude + Gemini + Codex + Grok 全明星">🏆 旗舰队</button>
+                <button class="preset-chip" data-preset="bridge" title="全员走本机订阅制 CLI 桥接">🔗 桥接队</button>
+                <button class="preset-chip" data-preset="local" title="全员本地 Ollama 离线隐私">🔒 离线队</button>
+              </div>
+            </div>
+            <div class="squad-slots" id="squad-slots"></div>
+          </div>
+        </div>
+
+        <!-- Pending Plan-First Banner -->
+        <div id="plan-banner" class="glass-card banner-warn hidden">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <img src="/avatars/grok-av.png" class="mini-av" alt="Grok 小恶魔" />
+              <h3>Grok 小恶魔 · Plan-First 先规划审批</h3>
+            </div>
+            <span class="chip chip-warn">等待批准</span>
+          </div>
+          <div id="plan-steps-container" class="list-stack"></div>
+          <div class="row-actions" style="margin-top:12px;">
+            <input id="plan-comment" type="text" class="input" style="flex:1" placeholder="审批备注或修改意见（可选）" />
+            <button id="btn-approve-plan" class="btn btn-glow btn-sm">✓ 批准并全员出击</button>
+            <button id="btn-reject-plan" class="btn btn-danger btn-sm">✕ 驳回重拟</button>
+          </div>
+        </div>
+
+        <!-- Pending Branch Diff Banner -->
+        <div id="diff-banner" class="glass-card banner-cyan hidden">
+          <div class="card-header">
+            <h3>Δ 隔离工作区待审阅变更 (Branch Diff)</h3>
+            <div class="row-actions">
+              <button id="btn-apply-diff" class="btn btn-glow btn-xs">✓ 应用到主工作区</button>
+              <button id="btn-discard-diff" class="btn btn-danger btn-xs">✕ 丢弃变更</button>
+            </div>
+          </div>
+          <div id="diff-viewer" class="diff-viewer"></div>
+        </div>
+
+        <!-- Main Workspace Split: Left Chat Timeline + Right Telemetry/Inspector -->
+        <div class="deck-split">
+          <!-- Left: Conversational Multi-Agent Stage -->
+          <div class="stage-column">
+            <div class="glass-card stage-feed-card">
+              <div class="card-header">
+                <div class="seg-tabs" id="stage-tabs">
+                  <button class="seg-tab active" data-stage-tab="feed">💬 协同对话流</button>
+                  <button class="seg-tab" data-stage-tab="chat">💭 多轮直聊</button>
+                  <button class="seg-tab" data-stage-tab="topology">🕸 协同拓扑图</button>
+                  <button class="seg-tab" data-stage-tab="artifacts">📄 产出报告</button>
+                </div>
+                <span id="run-count-badge" class="chip">0 runs</span>
+              </div>
+
+              <!-- Tab 1: Anime Chat Feed -->
+              <div id="stage-pane-feed" class="stage-pane active">
+                <div id="agent-tree" class="chat-feed"></div>
+              </div>
+
+              <!-- Tab 1B: Persistent SSE Streaming Multi-Turn Chat -->
+              <div id="stage-pane-chat" class="stage-pane">
+                <div class="chat-toolbar">
+                  <select id="mt-model" class="pill-select-sm model-select"></select>
+                  <div class="row-actions">
+                    <label class="toggle-chip"><input id="tts-auto" type="checkbox" /> 🔊 自动朗读</label>
+                    <button id="btn-mt-clear" class="btn btn-ghost btn-xs">清空直聊</button>
+                  </div>
+                </div>
+                <div id="mt-messages" class="chat-feed" style="min-height:220px;"></div>
+                <div class="row-actions" style="margin-top:10px;">
+                  <input id="mt-input" class="input" style="flex:1" placeholder="和选中的 AI 娘进行多轮流式对话（Enter 发送）…" />
+                  <button id="btn-mt-send" class="btn btn-glow btn-sm">发送</button>
+                </div>
+              </div>
+
+              <!-- Tab 2: Interactive SVG Topology with AI-chan Avatars -->
+              <div id="stage-pane-topology" class="stage-pane">
+                <div id="topology-container" class="topology-box"></div>
+              </div>
+
+              <!-- Tab 3: Markdown Artifacts -->
+              <div id="stage-pane-artifacts" class="stage-pane">
+                <div id="artifacts-list" class="artifacts-box"></div>
+              </div>
+            </div>
+
+            <!-- Floating Glass Composer -->
+            <div class="composer-card">
+              <div class="composer-pills">
+                <select id="run-workflow" class="pill-select-sm" title="工作流模式">
+                  <option value="orchestrated">✦ 协同编排</option>
+                  <option value="debate">⚔ 多模型辩论</option>
+                  <option value="single">● 单模型直连</option>
+                </select>
+                <select id="run-sandbox" class="pill-select-sm" title="沙盒权限">
+                  <option value="workspace-write">🛡 workspace-write</option>
+                  <option value="read-only">👁 read-only</option>
+                  <option value="full-access">⚡ full-access</option>
+                </select>
+                <select id="run-approval" class="pill-select-sm" title="审批策略">
+                  <option value="balanced">⚖ balanced</option>
+                  <option value="strict">🔒 strict</option>
+                  <option value="autopilot">🚀 autopilot</option>
+                </select>
+                <label class="toggle-chip" title="启用 Grok Build 风格 Plan-First">
+                  <input id="run-plan-first" type="checkbox" />
+                  <span>Plan-First</span>
+                </label>
+              </div>
+
+              <textarea id="run-prompt" class="composer-input" rows="2" placeholder="向 AI 娘小队下达任务吧…（Ctrl+Enter 快速出击，例如：让双子星酱勘探目录、科德克斯酱优化代码、格洛克酱毒舌审计）"></textarea>
+
+              <div class="composer-footer">
+                <div class="row-actions">
+                  <button id="btn-browse-ws" class="btn btn-soft btn-xs">📂 工作区文件</button>
+                  <button id="btn-quick-react" class="btn btn-soft btn-xs">↻ ReAct 勘探</button>
+                  <button id="btn-quick-call" class="btn btn-soft btn-xs">⇄ 点对点互调</button>
+                  <button id="btn-create-ckpt" class="btn btn-ghost btn-xs">◉ 快照</button>
+                </div>
+                <div class="row-actions">
+                  <button id="btn-abort-task" class="btn btn-danger btn-sm hidden">■ 中止</button>
+                  <button id="btn-run-task" class="btn btn-glow btn-sm">▶ 全员出击</button>
+                </div>
+              </div>
+              <div id="run-progress" class="run-progress hidden"><span></span></div>
+            </div>
+          </div>
+
+          <!-- Hidden canonical selects synced with the clickable Squad Dock -->
+          <div class="hidden">
+            <select id="run-root-model" class="model-select"></select>
+            <select id="sub-explorer" class="model-select"></select>
+            <select id="sub-coder" class="model-select"></select>
+            <select id="sub-reviewer" class="model-select"></select>
+          </div>
+
+          <!-- Right: Compact Telemetry & Safety Rail -->
+          <aside class="inspector-column">
+            <div class="glass-card kpi-stack">
+              <div class="kpi-item">
+                <div class="kpi-row"><span>💰 支出 / 预算</span><strong id="stat-budget">$0.00 / $2.00</strong></div>
+                <div class="progress-bar"><span id="stat-budget-bar" style="width:0%"></span></div>
+              </div>
+              <div class="kpi-row">
+                <span>⚡ 前缀缓存命中</span>
+                <strong id="stat-cache" class="accent-cyan">0%</strong>
+              </div>
+              <div class="kpi-row">
+                <span>🧠 上下文 / 压缩</span>
+                <strong id="stat-context">0% · 0次</strong>
+              </div>
+              <div class="kpi-row">
+                <span>✦ 协同调用次数</span>
+                <strong id="stat-runs">0</strong>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>◉ 工作区检查点</h3>
+                <span class="chip chip-cyan">一键回滚</span>
+              </div>
+              <div id="checkpoints-list" class="list-stack">暂无检查点。</div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>🛡 待审批高风险队列</h3>
+              </div>
+              <div id="approvals-list" class="list-stack">无待审批操作，畅快开发中~</div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 2: AI-chan Character Gallery / Squad Profiles -->
+      <section id="view-squad" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>AI 娘档案室 · 《大AI和小AI们》全员图鉴</h3>
+            <div class="row-actions">
+              <div class="seg-tabs" id="gallery-art-tabs">
+                <button class="seg-tab active" data-art="chibi">🎀 Q 版萌系</button>
+                <button class="seg-tab" data-art="adult">✨ 成年立绘</button>
+              </div>
+              <span class="chip chip-indigo">点击按钮编入槽位</span>
+            </div>
+          </div>
+          <p class="hint">立绘素材来自中文互联网爆火二创画师 <strong>ZipZipPipe</strong>（来源归档：<code>shuaizenge/ai-girls</code>，CC BY-NC-SA 4.0 非商用署名）。</p>
+          <div id="squad-gallery-grid" class="gallery-grid"></div>
+        </div>
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>全家福设定一览</h3>
+            <span class="chip chip-cyan">Art © ZipZipPipe</span>
+          </div>
+          <img src="/avatars/omni-squad.jpg" alt="AI 娘全家福" style="width:100%;border-radius:14px;border:1px solid var(--border);background:#fff;" />
+        </div>
+      </section>
+
+      <!-- VIEW: AI-chan Group Chat Theater -->
+      <section id="view-theater" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>🎭 AI 娘群聊剧场 · 圆桌协同辩论</h3>
+            <span class="chip chip-indigo">互相 @ 交锋 + 裁决纪要自动存 Artifact</span>
+          </div>
+          <div class="field">
+            <label>选择参演 AI 娘（勾选 2～5 位）</label>
+            <div id="theater-cast" class="cast-picker"></div>
+          </div>
+          <div class="form-grid three">
+            <div class="field">
+              <label>讨论话题</label>
+              <input id="theater-topic" class="input" value="小型团队应该先做模块化单体还是直接上微服务？" />
+            </div>
+            <div class="field">
+              <label>回合数</label>
+              <select id="theater-rounds" class="input">
+                <option value="1">1 回合（速战速决）</option>
+                <option value="2" selected>2 回合（互相回应）</option>
+                <option value="3">3 回合（深度辩论）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>裁决 Judge 模型</label>
+              <select id="theater-judge" class="input model-select"></select>
+            </div>
+          </div>
+          <div class="row-actions">
+            <button id="btn-theater-start" class="btn btn-glow btn-sm">🎬 正式开演</button>
+            <span id="theater-status" class="hint" style="margin:0"></span>
+          </div>
+        </div>
+        <div class="glass-card">
+          <div class="card-header"><h3>剧场对话实录</h3></div>
+          <div id="theater-transcript" class="chat-feed">
+            <div class="hint">点击「🎬 正式开演」，几位 AI 娘就会围坐圆桌开始实时讨论与互怼~</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: Visual Workflow Builder & Runner (v4.5) -->
+      <section id="view-workflows" class="view">
+        <div class="wf-layout">
+          <div class="glass-card">
+            <div class="card-header">
+              <h3>工作流模板与列表</h3>
+              <button id="btn-wf-new" class="btn btn-glow btn-xs">+ 新建</button>
+            </div>
+            <div id="wf-list" class="list-stack"></div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-header">
+              <div class="row-actions" style="flex:1">
+                <input id="wf-name" class="input input-sm" style="width:220px" placeholder="工作流名称" />
+                <button id="btn-wf-add-node" class="btn btn-soft btn-xs">+ 添加节点</button>
+                <button id="btn-wf-save" class="btn btn-soft btn-xs">💾 保存</button>
+              </div>
+              <span class="chip chip-indigo">支持 {{input}} / {{prev}}</span>
+            </div>
+            <div id="wf-canvas" class="wf-canvas"></div>
+            <div class="row-actions" style="margin-top:12px;">
+              <input id="wf-run-input" class="input" style="flex:1" placeholder="输入工作流启动任务（将替换首个节点的 {{input}}）…" />
+              <button id="btn-wf-run" class="btn btn-glow btn-sm">▶ 运行工作流</button>
+            </div>
+            <div id="wf-run-output" class="chat-feed" style="margin-top:12px;"></div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-header"><h3>节点属性面板</h3></div>
+            <div id="wf-inspector" class="hint">点击画布中任意节点以编辑其类型、模型、沙盒与提示词模板。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: Live System Log Viewer (v4.5) -->
+      <section id="view-logs" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>📜 实时运行日志查看器 (SSE 推流)</h3>
+            <div class="row-actions">
+              <select id="log-level" class="pill-select-sm">
+                <option value="all">ALL</option>
+                <option value="info">INFO</option>
+                <option value="warn">WARN</option>
+                <option value="error">ERROR</option>
+              </select>
+              <input id="log-search" class="input input-sm" placeholder="筛选关键字/组件..." />
+              <button id="btn-log-pause" class="btn btn-soft btn-xs">⏸ 暂停</button>
+              <button id="btn-log-export" class="btn btn-soft btn-xs">⬇ 导出</button>
+              <button id="btn-log-clear" class="btn btn-danger btn-xs">清空</button>
+            </div>
+          </div>
+          <div id="log-terminal" class="log-terminal"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: Analytics & Savings Dashboard -->
+      <section id="view-analytics" class="view">
+        <div class="stats-grid-4" id="analytics-kpis"></div>
+        <div class="two-col">
+          <div class="glass-card">
+            <div class="card-header"><h3>各模型调用次数分布 (SVG 柱状图)</h3></div>
+            <div id="analytics-chart" class="topology-box" style="min-height:220px;"></div>
+          </div>
+          <div class="glass-card">
+            <div class="card-header"><h3>按角色统计</h3></div>
+            <div id="analytics-roles" class="table-wrap"></div>
+          </div>
+        </div>
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>按模型明细统计 (真实 SQLite 聚合)</h3>
+            <button id="btn-refresh-analytics" class="btn btn-soft btn-xs">↻ 刷新</button>
+          </div>
+          <div id="analytics-models" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Cross-Subscription Bridges -->
+      <section id="view-bridges" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>本机订阅制 / 本地 Agent CLI 自动探测</h3>
+            <button id="btn-refresh-bridges" class="btn btn-soft btn-xs">↻ 重新探测</button>
+          </div>
+          <p class="hint">复用本机已登录的 Antigravity / Codex / Claude Code / DeepSeek Harness / Grok Build / Ollama，内置防死循环调用链保护 (OMNI_CALL_CHAIN)。</p>
+          <div id="bridges-grid" class="grid-cards"></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>跨平台互相调用演练 (如 Antigravity → Codex → DeepSeek Harness)</h3>
+            <span class="chip chip-ok">防环路保护已启用</span>
+          </div>
+          <div class="form-grid three">
+            <div class="field">
+              <label>发起方 (Caller)</label>
+              <select id="br-caller" class="input">
+                <option value="antigravity">antigravity (双子星酱·订阅制)</option>
+                <option value="codex">codex (科德克斯酱·CLI)</option>
+                <option value="claude">claude (克劳德酱·CLI)</option>
+                <option value="deepseek-harness">deepseek-harness (鲸鱼娘·DSH)</option>
+                <option value="grok-build">grok-build (格洛克酱·CLI)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>目标平台 (Target Bridge)</label>
+              <select id="br-target" class="input">
+                <option value="codex">codex (科德克斯酱·CLI)</option>
+                <option value="deepseek-harness">deepseek-harness (鲸鱼娘·DSH)</option>
+                <option value="claude">claude (克劳德酱·CLI)</option>
+                <option value="antigravity">antigravity (双子星酱·订阅制)</option>
+                <option value="grok-build">grok-build (格洛克酱·CLI)</option>
+                <option value="ollama">ollama (本地离线模型)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>嵌套内部模型 (可选)</label>
+              <input id="br-submodel" class="input" placeholder="如 deepseek-v4-reasoner 或 qwen3-coder:latest" />
+            </div>
+          </div>
+          <textarea id="br-prompt" class="input" rows="2" placeholder="输入要委托给目标平台执行的协同任务..."></textarea>
+          <div class="row-actions" style="margin-top:10px;">
+            <button id="btn-br-invoke" class="btn btn-glow btn-sm">⇄ 发起跨订阅协同调用</button>
+          </div>
+          <pre id="br-output" class="code-box" style="margin-top:10px;">调用链与返回结果将显示在这里...</pre>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>反向接入配置（让五大平台反过来调用 OmniAgent）</h3>
+            <span class="chip">MCP + OpenAI-Compat</span>
+          </div>
+          <div id="reverse-configs-box" class="grid-cards"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Trajectory -->
+      <section id="view-trajectory" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>统一追加式执行轨迹日志 (鲸鱼娘 · DeepSeek Harness 风格)</h3>
+            <div class="row-actions">
+              <input id="traj-search" class="input input-sm" type="text" placeholder="搜索事件/模型/关键字..." />
+              <select id="traj-filter" class="pill-select-sm">
+                <option value="">全部事件</option>
+                <option value="user_prompt">user_prompt</option>
+                <option value="tool_call">tool_call</option>
+                <option value="bridge_call_start">bridge_call_start</option>
+                <option value="bridge_call_end">bridge_call_end</option>
+                <option value="subagent_spawned">subagent_spawned</option>
+                <option value="subagent_completed">subagent_completed</option>
+                <option value="model_call_start">model_call_start</option>
+                <option value="model_call_end">model_call_end</option>
+                <option value="plan_proposed">plan_proposed</option>
+                <option value="checkpoint_created">checkpoint_created</option>
+                <option value="context_compacted">context_compacted</option>
+                <option value="model_handoff">model_handoff</option>
+                <option value="diff_applied">diff_applied</option>
+              </select>
+              <button id="btn-export-replay" class="btn btn-soft btn-xs">导出 Replay JSON</button>
+            </div>
+          </div>
+          <p class="hint">点击任意事件右侧「分叉切模型」，即可从该历史节点创建新分支并切换为任意 API 或订阅制桥接模型继续执行。</p>
+          <div id="trajectory-list" class="trajectory-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: Models & Encrypted Vault -->
+      <section id="view-models" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>模型供应商与加密密钥保险箱</h3>
+            <span class="chip chip-ok">🔒 AES-256-GCM 加密存储</span>
+          </div>
+          <div id="providers-grid" class="grid-cards"></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header"><h3>添加自定义 OpenAI 兼容供应商 / 模型</h3></div>
+          <div class="form-grid three">
+            <input id="prov-id" class="input" placeholder="供应商 ID (如 openrouter)" />
+            <input id="prov-name" class="input" placeholder="显示名称" />
+            <input id="prov-url" class="input" placeholder="Base URL (如 https://openrouter.ai/api/v1)" />
+          </div>
+          <div class="form-grid three" style="margin-top:10px;">
+            <input id="prov-key" class="input" type="password" placeholder="API Key (本地 AES-256 加密保存)" />
+            <input id="custom-model-name" class="input" placeholder="模型 ID (可选，如 qwen/qwen3-coder)" />
+            <button id="btn-add-provider" class="btn btn-glow btn-sm">保存供应商 & 模型</button>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header"><h3>子智能体角色默认模型配置</h3></div>
+          <div id="profiles-table" class="table-wrap"></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header"><h3>全部模型目录（含 API 与 Bridge 节点）</h3></div>
+          <div id="models-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: Plugins -->
+      <section id="view-plugins" class="view">
+        <div class="glass-card">
+          <div class="card-header"><h3>已挂载插件 (一切皆插件 · 运行时热插拔)</h3></div>
+          <div id="plugins-grid" class="grid-cards"></div>
+        </div>
+        <div class="glass-card">
+          <div class="card-header"><h3>Creator Mode — 动态注册新钩子插件</h3></div>
+          <div class="form-grid three">
+            <input id="plug-name" class="input" placeholder="插件名称 (如 审计日志拦截器)" />
+            <select id="plug-hook" class="input">
+              <option value="pre_run">pre_run</option>
+              <option value="post_run">post_run</option>
+              <option value="pre_tool">pre_tool</option>
+              <option value="post_tool">post_tool</option>
+              <option value="pre_subagent">pre_subagent</option>
+              <option value="post_subagent">post_subagent</option>
+            </select>
+            <input id="plug-msg" class="input" placeholder="钩子触发说明" />
+          </div>
+          <div class="row-actions" style="margin-top:10px;">
+            <button id="btn-add-plugin" class="btn btn-glow btn-sm">热挂载插件</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 7: MCP & Import -->
+      <section id="view-mcp" class="view">
+        <div class="two-col">
+          <div class="glass-card">
+            <div class="card-header"><h3>MCP 工具服务器（真实 stdio / HTTP）</h3></div>
+            <div class="form-grid">
+              <input id="mcp-name" class="input" placeholder="MCP 名称 (如 filesystem)" />
+              <select id="mcp-transport" class="input">
+                <option value="http">http</option>
+                <option value="stdio">stdio</option>
+              </select>
+            </div>
+            <div class="row-actions" style="margin-top:10px;">
+              <input id="mcp-endpoint" class="input" style="flex:1" placeholder="URL 或启动命令" />
+              <button id="btn-add-mcp" class="btn btn-glow btn-sm">注册 MCP</button>
+            </div>
+            <div id="mcp-list" class="list-stack" style="margin-top:12px;"></div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-header"><h3>统一配置导入器 (五大平台规则互通)</h3></div>
+            <div class="field">
+              <label>从本地目录扫描 (CLAUDE.md / AGENTS.md / GEMINI.md / .mcp.json)</label>
+              <div class="row-actions">
+                <input id="import-dir" class="input" style="flex:1" placeholder="输入项目目录绝对路径" />
+                <button id="btn-import-dir" class="btn btn-soft btn-sm">扫描导入</button>
+              </div>
+            </div>
+            <div class="field" style="margin-top:12px;">
+              <label>粘贴原始配置导入</label>
+              <div class="form-grid">
+                <select id="import-type" class="input">
+                  <option value="claude-code">CLAUDE.md (克劳德酱)</option>
+                  <option value="codex">AGENTS.md (科德克斯酱)</option>
+                  <option value="antigravity">GEMINI.md (双子星酱)</option>
+                  <option value="grok-toml">~/.grok/config.toml (格洛克酱)</option>
+                  <option value="mcp-json">.mcp.json (MCP Servers)</option>
+                </select>
+                <input id="import-name" class="input" placeholder="来源名称 (可选)" />
+              </div>
+              <textarea id="import-content" class="input" rows="4" style="margin-top:8px;" placeholder="粘贴规则或 JSON / TOML 内容..."></textarea>
+              <button id="btn-import-raw" class="btn btn-glow btn-sm" style="margin-top:8px;">导入配置</button>
+            </div>
+          </div>
+        </div>
+        <div class="glass-card">
+          <div class="card-header"><h3>已注入的统一规则 (固定于 Prefix Cache 前缀区域)</h3></div>
+          <div id="rules-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 8: API Gateway & Scheduler -->
+      <section id="view-api" class="view">
+        <div class="two-col">
+          <div class="glass-card">
+            <div class="card-header"><h3>OpenAI 兼容网关调试台 (/v1/chat/completions)</h3></div>
+            <div class="form-grid">
+              <div class="field">
+                <label>目标模型 (API 或 bridge/*)</label>
+                <select id="pg-model" class="input model-select"></select>
+              </div>
+              <div class="field">
+                <label>温度</label>
+                <input id="pg-temp" class="input" type="number" step="0.1" min="0" max="2" value="0.2" />
+              </div>
+            </div>
+            <textarea id="pg-prompt" class="input" rows="3" placeholder="输入测试 Prompt..."></textarea>
+            <button id="btn-pg-send" class="btn btn-glow btn-sm" style="margin-top:10px;">发送 API 请求</button>
+            <pre id="pg-output" class="code-box" style="margin-top:10px;">响应将显示在这里...</pre>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-header"><h3>后台定时自动化任务 (Antigravity)</h3></div>
+            <div class="form-grid">
+              <input id="sched-name" class="input" placeholder="任务名称 (如 每日代码巡检)" />
+              <input id="sched-cron" class="input" value="*/30 * * * *" placeholder="Cron (如 */30 * * * *)" />
+            </div>
+            <div class="form-grid" style="margin-top:10px;">
+              <select id="sched-model" class="input model-select"></select>
+              <button id="btn-add-sched" class="btn btn-glow btn-sm">创建定时任务</button>
+            </div>
+            <textarea id="sched-prompt" class="input" rows="2" style="margin-top:8px;" placeholder="定时执行的 Agent 指令..."></textarea>
+            <div id="schedules-list" class="list-stack" style="margin-top:12px;"></div>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>🔑 API Token 权限管理 (SHA-256 哈希存储 + RPM 限流)</h3>
+            <label class="toggle-chip"><input id="tok-enforce" type="checkbox" /> 强制外部请求鉴权</label>
+          </div>
+          <div class="form-grid three">
+            <input id="tok-name" class="input" placeholder="Token 名称 (如 我的 Codex 客户端)" />
+            <input id="tok-rpm" class="input" type="number" min="1" value="60" placeholder="每分钟限流 (RPM)" />
+            <div class="row-actions">
+              <label class="toggle-chip"><input class="tok-scope" type="checkbox" value="chat" checked />chat</label>
+              <label class="toggle-chip"><input class="tok-scope" type="checkbox" value="orchestrate" checked />orchestrate</label>
+              <label class="toggle-chip"><input class="tok-scope" type="checkbox" value="bridge" checked />bridge</label>
+              <label class="toggle-chip"><input class="tok-scope" type="checkbox" value="admin" />admin</label>
+            </div>
+          </div>
+          <div class="row-actions" style="margin-top:8px;">
+            <button id="btn-tok-create" class="btn btn-glow btn-sm">+ 签发新 Token</button>
+          </div>
+          <div id="tokens-list" class="list-stack" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>🔔 Webhook 通知回调 (飞书 / 钉钉 / 企微 / Slack / Discord)</h3>
+            <span class="chip chip-cyan">审批 / 编排 / 工作流完成自动推送</span>
+          </div>
+          <div class="form-grid three">
+            <input id="wh-name" class="input" placeholder="名称 (如 飞书开发群)" />
+            <select id="wh-format" class="input">
+              <option value="feishu">飞书 (Feishu)</option>
+              <option value="dingtalk">钉钉 (DingTalk)</option>
+              <option value="wecom">企业微信 (WeCom)</option>
+              <option value="slack">Slack</option>
+              <option value="discord">Discord</option>
+              <option value="generic">通用 JSON</option>
+            </select>
+            <input id="wh-url" class="input" placeholder="https://..." />
+          </div>
+          <div class="row-actions" style="margin-top:8px;">
+            <button id="btn-wh-add" class="btn btn-glow btn-sm">+ 添加 Webhook</button>
+          </div>
+          <div id="webhooks-list" class="list-stack" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>平台配置备份与一键恢复 (不含明文 API Key)</h3>
+            <div class="row-actions">
+              <button id="btn-export-backup" class="btn btn-soft btn-xs">⬇ 导出配置备份 JSON</button>
+              <button id="btn-import-backup" class="btn btn-glow btn-xs">⬆ 从 JSON 恢复配置</button>
+            </div>
+          </div>
+          <pre id="sdk-snippets" class="code-box"># Python OpenAI SDK 接入示例
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:3880/v1", api_key="omni-local")
+resp = client.chat.completions.create(
+    model="deepseek/deepseek-v4",
+    messages=[{"role": "user", "content": "用鲸鱼娘口吻总结当前架构"}]
+)
+print(resp.choices[0].message.content)</pre>
+        </div>
+      </section>
+
+      <!-- VIEW 9: Matrix -->
+      <section id="view-matrix" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>五大平台优势融合与跨订阅制桥接矩阵</h3>
+            <span class="chip chip-ok">v3.0 Edition</span>
+          </div>
+          <div id="matrix-table" class="table-wrap"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Custom Glass Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">对话框</h3>
+        <button id="modal-close" class="icon-btn">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Command Palette -->
+  <div id="cmdk-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card cmdk-card">
+      <input id="cmdk-input" class="input" placeholder="搜索页面、AI 娘档案或快捷指令…" />
+      <div id="cmdk-list" class="cmdk-list"></div>
+    </div>
+  </div>
+
+  <!-- Floating Desktop Pet Widget (draggable & collapsible) -->
+  <div id="floating-pet" class="floating-pet" title="点我听台词 / 拖动位置">
+    <div id="pet-bubble" class="pet-bubble hidden"></div>
+    <div class="pet-body">
+      <img id="pet-img" src="/avatars/deepseek-av.png" alt="陪班 AI 娘" />
+      <div class="pet-controls">
+        <button id="pet-switch" title="换一位 AI 娘陪班">↻</button>
+        <button id="pet-hide" title="收起小桌宠">×</button>
+      </div>
+    </div>
+  </div>
+  <button id="pet-restore" class="pet-restore hidden" title="召唤 AI 娘小桌宠">🐾</button>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
