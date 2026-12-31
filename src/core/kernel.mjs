@@ -43,7 +43,7 @@ export class OmniKernel extends EventEmitter {
       throw new Error('Plugin must define an id');
     }
     if (this.plugins.has(plugin.id)) {
-      this.unregisterPlugin(plugin.id);
+      this.unregisterPlugin(plugin.id, { persist: false });
     }
 
     const entry = {
@@ -70,11 +70,22 @@ export class OmniKernel extends EventEmitter {
     return entry;
   }
 
-  unregisterPlugin(id) {
+  unregisterPlugin(id, { persist = true } = {}) {
     const entry = this.plugins.get(id);
     if (!entry) return false;
     this._detachHooks(id);
     this.plugins.delete(id);
+    if (persist) {
+      try {
+        if (entry.isBuiltin) {
+          this.db.raw.prepare('UPDATE plugins SET enabled = 0 WHERE id = ?').run(id);
+        } else {
+          this.db.raw.prepare('DELETE FROM plugins WHERE id = ?').run(id);
+        }
+      } catch {
+        // Ignore persistence error if DB is closing
+      }
+    }
     this.emit('kernel:plugin_changed', { action: 'unregistered', id });
     return true;
   }
@@ -124,10 +135,11 @@ export class OmniKernel extends EventEmitter {
 
   /**
    * Run all active plugin handlers for a lifecycle hook.
-   * Each handler can inspect or mutate `ctx`, or return `{ block: true, reason }` to intercept.
+   * Shallow-copies the hook list before iterating so handlers can safely
+   * register/unregister plugins mid-hook without mutating the iterator.
    */
   async runHook(hookName, ctx = {}) {
-    const list = this.hooks.get(hookName) || [];
+    const list = [...(this.hooks.get(hookName) || [])];
     const results = [];
     for (const item of list) {
       try {
@@ -147,39 +159,30 @@ export class OmniKernel extends EventEmitter {
   }
 
   persistPluginMeta(entry) {
-    const existing = this.db.raw.prepare('SELECT id, enabled, config FROM plugins WHERE id = ?').get(entry.id);
     const now = new Date().toISOString();
-    if (!existing) {
-      this.db.raw.prepare(`
-        INSERT INTO plugins (id, name, version, category, description, enabled, hooks, config, is_builtin, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        entry.id,
-        entry.name,
-        entry.version,
-        entry.category,
-        entry.description,
-        entry.enabled ? 1 : 0,
-        JSON.stringify(entry.hooks),
-        JSON.stringify(entry.config),
-        entry.isBuiltin ? 1 : 0,
-        now
-      );
-    } else {
-      this.db.raw.prepare(`
-        UPDATE plugins SET name = ?, version = ?, category = ?, description = ?, enabled = ?, hooks = ?, config = ?
-        WHERE id = ?
-      `).run(
-        entry.name,
-        entry.version,
-        entry.category,
-        entry.description,
-        entry.enabled ? 1 : 0,
-        JSON.stringify(entry.hooks),
-        JSON.stringify(entry.config),
-        entry.id
-      );
-    }
+    this.db.raw.prepare(`
+      INSERT INTO plugins (id, name, version, category, description, enabled, hooks, config, is_builtin, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        version = excluded.version,
+        category = excluded.category,
+        description = excluded.description,
+        enabled = excluded.enabled,
+        hooks = excluded.hooks,
+        config = excluded.config
+    `).run(
+      entry.id,
+      entry.name,
+      entry.version,
+      entry.category,
+      entry.description,
+      entry.enabled ? 1 : 0,
+      JSON.stringify(entry.hooks),
+      JSON.stringify(entry.config),
+      entry.isBuiltin ? 1 : 0,
+      now
+    );
   }
 
   serializePlugin(entry) {

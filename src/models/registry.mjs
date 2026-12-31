@@ -199,6 +199,20 @@ const DEFAULT_MODELS = [
   },
   // Local / Ollama
   {
+    id: 'ollama/qwen3:14b',
+    providerId: 'ollama',
+    displayName: 'Qwen3 14B (Local Live)',
+    modelName: 'qwen3:14b',
+    tier: 'local',
+    contextWindow: 128000,
+    inputPricePerM: 0.0,
+    outputPricePerM: 0.0,
+    cacheReadPricePerM: 0.0,
+    capabilities: ['local', 'offline', 'coding', 'reasoning', 'privacy', 'tools'],
+    strengths: 'Zero-cost live local Ollama Qwen3 14B for coding, review, and private reasoning.',
+    latencyMs: 650,
+  },
+  {
     id: 'ollama/qwen3-coder-local',
     providerId: 'ollama',
     displayName: 'Qwen3 Coder (Local)',
@@ -302,10 +316,49 @@ const DEFAULT_PROFILES = [
   },
 ];
 
+function safeJsonParse(str, fallback) {
+  if (str === null || str === undefined || str === '') return fallback;
+  if (typeof str !== 'string') return str;
+  try {
+    return JSON.parse(str);
+  } catch {
+    return fallback;
+  }
+}
+
+function isLocalhostBaseUrl(baseUrl) {
+  if (!baseUrl || typeof baseUrl !== 'string') return false;
+  try {
+    const parsed = new URL(baseUrl);
+    const host = (parsed.hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Determine whether a provider is eligible to execute real upstream API calls.
+ */
+export function isProviderLiveReady(provider) {
+  if (!provider) return false;
+  if (provider.enabled === false || provider.enabled === 0) return false;
+  if (provider.mode === 'simulate') return false;
+  const hasApiKey = Boolean(
+    typeof provider.apiKey === 'string' ? provider.apiKey.trim() : provider.hasKey
+  );
+  if (hasApiKey) return true;
+  if (provider.id === 'ollama') return true;
+  if (provider.requiresApiKey === false) return true;
+  if (provider.kind === 'openai' && isLocalhostBaseUrl(provider.baseUrl)) return true;
+  return false;
+}
+
 export class ModelRegistry {
   constructor(db, vault = null) {
     this.db = db;
     this.vault = vault;
+    this.lastLatencies = new Map();
     this.seedDefaults();
   }
 
@@ -372,18 +425,32 @@ export class ModelRegistry {
     }
   }
 
+  getLastLatency(providerId) {
+    return this.lastLatencies.get(providerId) || null;
+  }
+
   listProviders({ includeKeyPresence = true } = {}) {
     return this.db.raw.prepare('SELECT * FROM providers ORDER BY id ASC').all().map((p) => {
       const envVal = p.api_key_env ? process.env[p.api_key_env] : null;
       const decrypted = this.vault ? this.vault.decrypt(p.api_key_value) : (p.api_key_value || '');
       const hasStoredKey = Boolean(decrypted && decrypted.trim());
       const hasEnvKey = Boolean(envVal && envVal.trim());
+      const apiKey = (decrypted && decrypted.trim()) || (envVal && envVal.trim()) || '';
       const isEncrypted = this.vault ? this.vault.isEncrypted(p.api_key_value) : false;
       const masked = hasStoredKey
         ? (this.vault ? this.vault.mask(p.api_key_value) : `${decrypted.slice(0, 4)}••••${decrypted.slice(-3)}`)
         : hasEnvKey
           ? `ENV(${p.api_key_env})`
           : null;
+      const liveReady = isProviderLiveReady({
+        id: p.id,
+        kind: p.kind,
+        baseUrl: p.base_url,
+        mode: p.mode,
+        enabled: p.enabled,
+        apiKey,
+      });
+      const probe = this.lastLatencies.get(p.id) || null;
       return {
         id: p.id,
         name: p.name,
@@ -392,10 +459,15 @@ export class ModelRegistry {
         apiKeyEnv: p.api_key_env,
         enabled: Boolean(p.enabled),
         mode: p.mode,
+        defaultHeaders: safeJsonParse(p.default_headers, {}),
         hasKey: includeKeyPresence ? hasStoredKey || hasEnvKey : undefined,
         keyPreview: masked,
         keyEncrypted: isEncrypted,
-        effectiveExecution: hasStoredKey || hasEnvKey ? (p.mode === 'simulate' ? 'simulate' : 'live') : 'simulate',
+        liveReady,
+        effectiveExecution: liveReady ? 'live' : 'simulate',
+        lastLatencyMs: probe ? probe.latencyMs : null,
+        lastProbeAt: probe ? probe.testedAt : null,
+        lastProbeOk: probe ? probe.ok : null,
         createdAt: p.created_at,
       };
     });
@@ -407,7 +479,7 @@ export class ModelRegistry {
     const envVal = p.api_key_env ? process.env[p.api_key_env] : null;
     const decrypted = this.vault ? this.vault.decrypt(p.api_key_value) : (p.api_key_value || '');
     const apiKey = (decrypted && decrypted.trim()) || (envVal && envVal.trim()) || '';
-    return {
+    const provider = {
       id: p.id,
       name: p.name,
       kind: p.kind,
@@ -416,8 +488,10 @@ export class ModelRegistry {
       apiKey,
       enabled: Boolean(p.enabled),
       mode: p.mode,
-      defaultHeaders: JSON.parse(p.default_headers || '{}'),
+      defaultHeaders: safeJsonParse(p.default_headers, {}),
     };
+    provider.liveReady = isProviderLiveReady(provider);
+    return provider;
   }
 
   upsertProvider(payload) {
@@ -427,6 +501,10 @@ export class ModelRegistry {
     const hasKeyUpdate = payload.apiKey !== undefined;
     const storedKey = hasKeyUpdate
       ? (payload.apiKey ? (this.vault ? this.vault.encrypt(payload.apiKey) : payload.apiKey) : '')
+      : null;
+    const hasHeadersUpdate = payload.defaultHeaders !== undefined;
+    const serializedHeaders = hasHeadersUpdate
+      ? JSON.stringify(payload.defaultHeaders && typeof payload.defaultHeaders === 'object' ? payload.defaultHeaders : {})
       : null;
 
     if (!existing) {
@@ -442,7 +520,7 @@ export class ModelRegistry {
         storedKey || null,
         payload.enabled !== false ? 1 : 0,
         payload.mode || 'auto',
-        JSON.stringify(payload.defaultHeaders || {}),
+        serializedHeaders ?? '{}',
         now
       );
     } else {
@@ -454,7 +532,8 @@ export class ModelRegistry {
           api_key_env = COALESCE(?, api_key_env),
           api_key_value = CASE WHEN ? THEN ? ELSE api_key_value END,
           enabled = COALESCE(?, enabled),
-          mode = COALESCE(?, mode)
+          mode = COALESCE(?, mode),
+          default_headers = COALESCE(?, default_headers)
         WHERE id = ?
       `).run(
         payload.name ?? null,
@@ -465,6 +544,7 @@ export class ModelRegistry {
         hasKeyUpdate ? storedKey : null,
         payload.enabled !== undefined ? (payload.enabled ? 1 : 0) : null,
         payload.mode ?? null,
+        serializedHeaders,
         id
       );
     }
@@ -477,13 +557,22 @@ export class ModelRegistry {
   async testProvider(providerId) {
     const provider = this.getProviderWithSecret(providerId);
     if (!provider) throw new Error(`Provider not found: ${providerId}`);
-    if (!provider.apiKey && provider.id !== 'ollama') {
+    if (!provider.enabled) {
+      return {
+        ok: false,
+        providerId,
+        mode: 'disabled',
+        latencyMs: 0,
+        message: 'Provider 已禁用，启用后可进行连通性测速。',
+      };
+    }
+    if (!isProviderLiveReady(provider)) {
       return {
         ok: false,
         providerId,
         mode: 'simulate',
         latencyMs: 0,
-        message: '未配置 API Key，当前运行在智能模拟模式（配置后可进行真实连通性测速）。',
+        message: '未配置 API Key 或处于模拟模式，当前运行在智能模拟模式（配置后可进行真实连通性测速）。',
       };
     }
 
@@ -494,28 +583,33 @@ export class ModelRegistry {
       const headers = { ...provider.defaultHeaders };
       if (provider.kind === 'anthropic') {
         url = `${base}/models`;
-        headers['x-api-key'] = provider.apiKey;
+        if (provider.apiKey) headers['x-api-key'] = provider.apiKey;
         headers['anthropic-version'] = '2023-06-01';
       } else if (provider.kind === 'gemini') {
-        url = `${base}/models?key=${encodeURIComponent(provider.apiKey)}`;
+        url = `${base}/models`;
+        if (provider.apiKey) headers['x-goog-api-key'] = provider.apiKey;
       } else {
         url = `${base}/models`;
         if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
       }
 
-      const res = await fetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(8000) });
+      const res = await fetch(url, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(8000) });
       const latencyMs = Date.now() - startedAt;
       const text = await res.text();
+      this.lastLatencies.set(providerId, {
+        latencyMs,
+        ok: res.ok,
+        status: res.status,
+        testedAt: new Date().toISOString(),
+      });
       if (!res.ok) {
         return { ok: false, providerId, status: res.status, latencyMs, message: `HTTP ${res.status}: ${text.slice(0, 180)}` };
       }
       let remoteModels = [];
-      try {
-        const parsed = JSON.parse(text);
+      const parsed = safeJsonParse(text, null);
+      if (parsed && typeof parsed === 'object') {
         if (Array.isArray(parsed.data)) remoteModels = parsed.data.map((m) => m.id).slice(0, 30);
         else if (Array.isArray(parsed.models)) remoteModels = parsed.models.map((m) => m.name || m.id).slice(0, 30);
-      } catch {
-        // ignore parse errors
       }
       return {
         ok: true,
@@ -526,10 +620,17 @@ export class ModelRegistry {
         message: `连通成功 (${latencyMs}ms)${remoteModels.length ? ` · 发现 ${remoteModels.length}+ 个模型` : ''}`,
       };
     } catch (err) {
+      const latencyMs = Date.now() - startedAt;
+      this.lastLatencies.set(providerId, {
+        latencyMs,
+        ok: false,
+        status: null,
+        testedAt: new Date().toISOString(),
+      });
       return {
         ok: false,
         providerId,
-        latencyMs: Date.now() - startedAt,
+        latencyMs,
         message: `连接失败: ${err.message}`,
       };
     }
@@ -538,7 +639,7 @@ export class ModelRegistry {
   listModels({ enabledOnly = false, providerId = null } = {}) {
     const clauses = [];
     const params = [];
-    if (enabledOnly) clauses.push('m.enabled = 1');
+    if (enabledOnly) clauses.push('m.enabled = 1 AND p.enabled = 1');
     if (providerId) {
       clauses.push('m.provider_id = ?');
       params.push(providerId);
@@ -547,6 +648,7 @@ export class ModelRegistry {
     return this.db.raw
       .prepare(`
         SELECT m.*, p.name as provider_name, p.kind as provider_kind, p.mode as provider_mode,
+               p.enabled as provider_enabled, p.base_url as provider_base_url,
                p.api_key_env, p.api_key_value
         FROM models m
         JOIN providers p ON p.id = m.provider_id
@@ -562,13 +664,15 @@ export class ModelRegistry {
     const row = this.db.raw
       .prepare(`
         SELECT m.*, p.name as provider_name, p.kind as provider_kind, p.mode as provider_mode,
+               p.enabled as provider_enabled, p.base_url as provider_base_url,
                p.api_key_env, p.api_key_value
         FROM models m
         JOIN providers p ON p.id = m.provider_id
         WHERE m.id = ? OR m.model_name = ?
+        ORDER BY (m.id = ?) DESC
         LIMIT 1
       `)
-      .get(modelId, modelId);
+      .get(modelId, modelId, modelId);
     return row ? this._hydrateModel(row) : null;
   }
 
@@ -659,12 +763,23 @@ export class ModelRegistry {
   _hydrateModel(r) {
     const envVal = r.api_key_env ? process.env[r.api_key_env] : null;
     const decrypted = this.vault ? this.vault.decrypt(r.api_key_value) : (r.api_key_value || '');
-    const hasKey = Boolean((decrypted && decrypted.trim()) || (envVal && envVal.trim()));
+    const apiKey = (decrypted && decrypted.trim()) || (envVal && envVal.trim()) || '';
+    const providerEnabled = Boolean(r.provider_enabled ?? 1);
+    const liveReady = isProviderLiveReady({
+      id: r.provider_id,
+      kind: r.provider_kind,
+      baseUrl: r.provider_base_url,
+      mode: r.provider_mode,
+      enabled: providerEnabled,
+      apiKey,
+    });
+    const probe = this.lastLatencies.get(r.provider_id);
     return {
       id: r.id,
       providerId: r.provider_id,
       providerName: r.provider_name,
       providerKind: r.provider_kind,
+      providerEnabled,
       displayName: r.display_name,
       modelName: r.model_name,
       tier: r.tier,
@@ -672,11 +787,12 @@ export class ModelRegistry {
       inputPricePerM: r.input_price_per_m,
       outputPricePerM: r.output_price_per_m,
       cacheReadPricePerM: r.cache_read_price_per_m,
-      capabilities: JSON.parse(r.capabilities || '[]'),
+      capabilities: safeJsonParse(r.capabilities, []),
       strengths: r.strengths,
       latencyMs: r.latency_ms,
+      observedLatencyMs: probe && probe.ok ? probe.latencyMs : null,
       enabled: Boolean(r.enabled),
-      liveReady: hasKey && r.provider_mode !== 'simulate',
+      liveReady,
     };
   }
 }
@@ -693,7 +809,7 @@ function hydrateProfile(r) {
     workspaceMode: r.workspace_mode,
     approvalPolicy: r.approval_policy,
     systemPrompt: r.system_prompt,
-    allowedTools: JSON.parse(r.allowed_tools || '[]'),
+    allowedTools: safeJsonParse(r.allowed_tools, []),
     maxSteps: r.max_steps,
     budgetUsd: r.budget_usd,
     compactThreshold: r.compact_threshold,

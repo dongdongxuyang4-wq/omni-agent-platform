@@ -23,7 +23,7 @@
         <img src="/avatars/kimi-av.png" alt="OmniAgent" class="brand-avatar" />
         <div class="brand-text">
           <div class="brand-name">OmniAgent</div>
-          <div class="brand-sub">AI 娘协同指挥舱 v3.0</div>
+          <div class="brand-sub">AI 娘协同指挥舱 v7.0 Ω</div>
         </div>
       </div>
 
@@ -36,6 +36,10 @@
         <div class="nav-group-label">协同核心</div>
         <button class="nav-item active" data-view="orchestrator">
           <span class="nav-icon">◈</span> 协同指挥舱
+        </button>
+        <button class="nav-item" data-view="swarm">
+          <span class="nav-icon">🕸</span> Swarm 指挥板
+          <span class="nav-pill" id="swarm-nav-pill">v6</span>
         </button>
         <button class="nav-item" data-view="squad">
           <span class="nav-icon">✦</span> AI 娘档案室
@@ -51,9 +55,27 @@
           <span class="nav-icon">⇄</span> 跨订阅制桥接
         </button>
 
+        <div class="nav-group-label">智能与知识</div>
+        <button class="nav-item" data-view="knowledge">
+          <span class="nav-icon">📚</span> 知识库 RAG
+        </button>
+        <button class="nav-item" data-view="memory">
+          <span class="nav-icon">🧠</span> 长期记忆
+        </button>
+        <button class="nav-item" data-view="prompts">
+          <span class="nav-icon">🧪</span> Prompt 工坊
+        </button>
+        <button class="nav-item" data-view="code-intel">
+          <span class="nav-icon">🕸</span> 代码依赖图谱
+        </button>
+
         <div class="nav-group-label">观察与扩展</div>
         <button class="nav-item" data-view="analytics">
           <span class="nav-icon">📊</span> 效能与省钱大盘
+        </button>
+        <button class="nav-item" data-view="evals">
+          <span class="nav-icon">🏆</span> Eval 模型竞技场
+          <span class="nav-pill" id="evals-nav-pill">v6</span>
         </button>
         <button class="nav-item" data-view="logs">
           <span class="nav-icon">📜</span> 实时日志
@@ -316,6 +338,103 @@
         </div>
       </section>
 
+      <!-- VIEW 1B: Swarm Multi-Agent DAG Command Board (v6.0 Ω) -->
+      <section id="view-swarm" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <h3>🕸 Swarm 多智能体 DAG 协同指挥板</h3>
+              <span class="chip chip-indigo" id="swarm-status-chip">待命</span>
+            </div>
+            <div class="row-actions">
+              <select id="swarm-history-select" class="pill-select-sm" title="切换历史 Swarm 运行"></select>
+              <button id="btn-swarm-export-md" class="btn btn-soft btn-xs" title="导出 Markdown 战报">⬇ MD</button>
+              <button id="btn-swarm-export-html" class="btn btn-soft btn-xs" title="导出 HTML 战报">⬇ HTML</button>
+              <button id="btn-swarm-refresh" class="btn btn-soft btn-xs">↻ 刷新</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>编排预设 (DAG Presets)</label>
+            <div id="swarm-presets" class="preset-bar"></div>
+          </div>
+
+          <div class="form-grid" style="grid-template-columns: 1fr 120px 120px; align-items: end;">
+            <div class="field" style="margin-bottom:0">
+              <label>协同目标 (Goal)</label>
+              <input id="swarm-goal" class="input" placeholder="输入让 Swarm 小队并行协同完成的目标（如：全面审查代码架构、安全边界与性能瓶颈）" />
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>最大并发数</label>
+              <input id="swarm-concurrency" class="input" type="number" min="1" max="8" value="3" />
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>预算上限 ($)</label>
+              <input id="swarm-budget" class="input" type="number" step="0.5" min="0.1" value="2.0" />
+            </div>
+          </div>
+
+          <div class="row-actions" style="margin-top:12px; justify-content:space-between;">
+            <div id="swarm-summary-strip" class="row-actions">
+              <span class="hint" style="margin:0">选择预设并点击启动，即可实时观测 DAG 节点并行协作、黑板版本更新与智能体消息流。</span>
+            </div>
+            <div class="row-actions">
+              <button id="btn-swarm-abort" class="btn btn-danger btn-sm hidden">■ 中止 Swarm</button>
+              <button id="btn-swarm-start" class="btn btn-glow btn-sm">▶ 启动 Swarm</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="swarm-split">
+          <!-- Left: Interactive DAG Graph + Live Per-Agent Status Cards -->
+          <div class="swarm-col">
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>分层 DAG 协同拓扑</h3>
+                <span class="chip chip-cyan">点击节点检视输出 / 重试</span>
+              </div>
+              <div id="swarm-dag-box" class="topology-box swarm-dag-box">
+                <div class="hint" style="margin:0">选择预设或启动 Swarm 后绘制交互式 DAG 拓扑图。</div>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>各智能体实时状态卡片</h3>
+                <span class="chip" id="swarm-nodes-count">0 节点</span>
+              </div>
+              <div id="swarm-agents-grid" class="swarm-agents-grid">
+                <div class="hint" style="margin:0">暂无活跃节点。</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Shared Blackboard & Artifacts + Inter-Agent Message Feed -->
+          <div class="swarm-col">
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>📋 共享黑板 &amp; 产出 Artifacts</h3>
+                <span class="chip chip-indigo" id="swarm-bb-count">0 条</span>
+              </div>
+              <div id="swarm-blackboard" class="list-stack swarm-scroll-pane">
+                <div class="hint" style="margin:0">黑板暂为空。</div>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>💬 智能体间消息总线</h3>
+                <span class="chip" id="swarm-msg-count">0 条</span>
+              </div>
+              <div id="swarm-msg-filters" class="preset-bar" style="margin-bottom:8px;"></div>
+              <div id="swarm-messages" class="msg-feed swarm-scroll-pane">
+                <div class="hint" style="margin:0">暂无点对点消息。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- VIEW 2: AI-chan Character Gallery / Squad Profiles -->
       <section id="view-squad" class="view">
         <div class="glass-card">
@@ -460,6 +579,150 @@
           </div>
           <div id="analytics-models" class="table-wrap"></div>
         </div>
+
+        <!-- v6.0 Ω Diagnostics & Circuit Breaker Card -->
+        <div class="glass-card" id="diagnostics-card">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <h3>🩺 系统健康诊断与熔断器监控</h3>
+              <span class="chip chip-ok" id="diag-health-badge">探测中...</span>
+            </div>
+            <div class="row-actions">
+              <button id="btn-diag-refresh" class="btn btn-soft btn-xs">↻ 刷新熔断器</button>
+              <button id="btn-diag-doctor" class="btn btn-glow btn-xs">🩺 一键健康体检 (Doctor)</button>
+            </div>
+          </div>
+          <div id="diag-health-strip" class="hint" style="margin-bottom:10px;">正在读取健康指标与熔断器状态...</div>
+          <div id="diag-circuits-grid" class="diag-circuits-grid"></div>
+          <div id="diag-doctor-results" class="doctor-checks hidden" style="margin-top:12px;"></div>
+        </div>
+
+        <!-- v7.0 Ω Observability Waterfall & Anomaly Detection Card -->
+        <div class="glass-card" id="observability-card">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <h3>📡 可观测性链路追踪 &amp; 异常雷达</h3>
+              <span class="chip chip-cyan" id="obs-status-chip">v7.0 OTLP</span>
+            </div>
+            <div class="row-actions">
+              <select id="obs-window-select" class="pill-select-sm" title="统计时间窗口">
+                <option value="1">最近 1 小时</option>
+                <option value="6">最近 6 小时</option>
+                <option value="24" selected>最近 24 小时</option>
+                <option value="72">最近 72 小时</option>
+                <option value="168">最近 7 天</option>
+              </select>
+              <button id="btn-obs-refresh" class="btn btn-soft btn-xs">↻ 刷新</button>
+              <button id="btn-obs-prune" class="btn btn-soft btn-xs" title="清理 30 天前旧 Span">🧹 清理</button>
+              <button id="btn-obs-export-otlp" class="btn btn-glow btn-xs">⬇ 导出 OTLP JSON</button>
+            </div>
+          </div>
+          <div id="obs-kpis" class="stats-grid-5" style="margin-bottom:12px;"></div>
+          <div id="obs-anomalies" class="obs-anomalies-strip" style="margin-bottom:12px;"></div>
+          <div class="table-wrap" id="obs-traces-wrap">
+            <div class="hint" style="margin:0">正在加载最近 Trace 链路...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: Eval Model Benchmark Arena (v6.0 Ω) -->
+      <section id="view-evals" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <h3>🏆 Eval 多模型竞技场</h3>
+              <span class="chip chip-indigo" id="eval-status-chip">待命</span>
+            </div>
+            <div class="row-actions">
+              <select id="eval-history-select" class="pill-select-sm" title="切换历史评测运行"></select>
+              <button id="btn-eval-export-md" class="btn btn-soft btn-xs" title="导出 Markdown 战报">⬇ MD</button>
+              <button id="btn-eval-export-html" class="btn btn-soft btn-xs" title="导出 HTML 战报">⬇ HTML</button>
+              <button id="btn-eval-compare" class="btn btn-soft btn-xs">⇄ 模型对比</button>
+              <button id="btn-eval-refresh" class="btn btn-soft btn-xs">↻ 刷新</button>
+            </div>
+          </div>
+
+          <div class="form-grid" style="grid-template-columns: 1.4fr auto auto 1fr 100px 100px; align-items: end;">
+            <div class="field" style="margin-bottom:0">
+              <label>评测套件 (Eval Suite)</label>
+              <select id="eval-suite-select" class="input"></select>
+            </div>
+            <button id="btn-eval-new-suite" class="btn btn-soft btn-sm">+ 新建自定义套件</button>
+            <button id="btn-eval-del-suite" class="btn btn-danger btn-sm">删除套件</button>
+            <div class="field" style="margin-bottom:0">
+              <label>Judge 裁判模型</label>
+              <select id="eval-judge-select" class="input model-select"></select>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>并发</label>
+              <input id="eval-concurrency" class="input" type="number" min="1" max="8" value="3" />
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>预算 ($)</label>
+              <input id="eval-budget" class="input" type="number" step="0.5" min="0.1" value="2.0" />
+            </div>
+          </div>
+
+          <div class="field" style="margin-top:12px;">
+            <label>选择参赛模型 / 订阅制 CLI 桥接（多选矩阵）</label>
+            <div id="eval-model-matrix" class="eval-model-matrix"></div>
+          </div>
+
+          <div class="row-actions" style="justify-content:space-between; margin-top:8px;">
+            <div id="eval-progress-wrap" class="eval-progress-wrap">
+              <div class="progress-bar" style="width:240px;"><span id="eval-progress-bar" style="width:0%"></span></div>
+              <span id="eval-progress-text" class="hint" style="margin:0">0 / 0 完成</span>
+            </div>
+            <div class="row-actions">
+              <button id="btn-eval-abort" class="btn btn-danger btn-sm hidden">■ 中止</button>
+              <button id="btn-eval-start" class="btn btn-glow btn-sm">▶ 开始竞技评测</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="eval-split">
+          <div class="glass-card">
+            <div class="card-header">
+              <h3>排行榜 (点击表头排序)</h3>
+              <span class="chip chip-ok" id="eval-lb-scope">当前运行</span>
+            </div>
+            <div id="eval-leaderboard" class="table-wrap">
+              <div class="hint" style="margin:0">暂无评测排行榜数据。</div>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-header">
+              <h3>延迟 vs 得分 · Pareto 前沿散点图</h3>
+              <span class="chip chip-cyan">点击圆点筛选用例</span>
+            </div>
+            <div class="pareto-wrap">
+              <div id="eval-pareto-chart" class="topology-box" style="min-height:260px;">
+                <div class="hint" style="margin:0">运行评测后绘制 Pareto 散点图。</div>
+              </div>
+              <div id="eval-pareto-tooltip" class="pareto-tooltip hidden"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>逐题 Judge 评分与断言明细</h3>
+            <div class="row-actions">
+              <select id="eval-case-model-filter" class="pill-select-sm">
+                <option value="">全部模型</option>
+              </select>
+              <select id="eval-case-status-filter" class="pill-select-sm">
+                <option value="">全部状态</option>
+                <option value="pass">仅通过</option>
+                <option value="fail">仅未通过</option>
+              </select>
+            </div>
+          </div>
+          <div id="eval-cases-list" class="list-stack">
+            <div class="hint" style="margin:0">选择一次评测运行或开始新评测以查看逐题解析。</div>
+          </div>
+        </div>
       </section>
 
       <!-- VIEW 3: Cross-Subscription Bridges -->
@@ -521,34 +784,79 @@
         </div>
       </section>
 
-      <!-- VIEW 4: Trajectory -->
+      <!-- VIEW 4: Trajectory v6 -->
       <section id="view-trajectory" class="view">
         <div class="glass-card">
           <div class="card-header">
-            <h3>统一追加式执行轨迹日志 (鲸鱼娘 · DeepSeek Harness 风格)</h3>
+            <div class="banner-title-row">
+              <h3>统一追加式执行轨迹 v6 (时间轴 / 谱系 / Run Diff)</h3>
+              <div class="seg-tabs" id="traj-mode-tabs">
+                <button class="seg-tab active" data-traj-mode="timeline">⏱ 视觉时间轴</button>
+                <button class="seg-tab" data-traj-mode="diff">⇄ Run Diff 对比</button>
+              </div>
+            </div>
             <div class="row-actions">
-              <input id="traj-search" class="input input-sm" type="text" placeholder="搜索事件/模型/关键字..." />
-              <select id="traj-filter" class="pill-select-sm">
-                <option value="">全部事件</option>
-                <option value="user_prompt">user_prompt</option>
-                <option value="tool_call">tool_call</option>
-                <option value="bridge_call_start">bridge_call_start</option>
-                <option value="bridge_call_end">bridge_call_end</option>
-                <option value="subagent_spawned">subagent_spawned</option>
-                <option value="subagent_completed">subagent_completed</option>
-                <option value="model_call_start">model_call_start</option>
-                <option value="model_call_end">model_call_end</option>
-                <option value="plan_proposed">plan_proposed</option>
-                <option value="checkpoint_created">checkpoint_created</option>
-                <option value="context_compacted">context_compacted</option>
-                <option value="model_handoff">model_handoff</option>
-                <option value="diff_applied">diff_applied</option>
-              </select>
               <button id="btn-export-replay" class="btn btn-soft btn-xs">导出 Replay JSON</button>
             </div>
           </div>
-          <p class="hint">点击任意事件右侧「分叉切模型」，即可从该历史节点创建新分支并切换为任意 API 或订阅制桥接模型继续执行。</p>
-          <div id="trajectory-list" class="trajectory-list"></div>
+
+          <div id="traj-lineage-strip" class="traj-lineage-strip hidden"></div>
+
+          <!-- Pane 1: Visual Timeline -->
+          <div id="traj-pane-timeline" class="traj-pane active">
+            <div class="row-actions" style="justify-content:space-between; margin-bottom:10px;">
+              <div id="traj-type-pills" class="preset-bar">
+                <button class="preset-chip active" data-traj-group="all">全部</button>
+                <button class="preset-chip" data-traj-group="model_call">model_call</button>
+                <button class="preset-chip" data-traj-group="tool_call">tool_call</button>
+                <button class="preset-chip" data-traj-group="subagent">subagent</button>
+                <button class="preset-chip" data-traj-group="bridge">bridge</button>
+                <button class="preset-chip" data-traj-group="plan_diff">plan/diff</button>
+                <button class="preset-chip" data-traj-group="checkpoint">checkpoint</button>
+                <button class="preset-chip" data-traj-group="swarm_eval">swarm/eval</button>
+              </div>
+              <div class="row-actions">
+                <input id="traj-search" class="input input-sm" type="text" placeholder="搜索事件/模型/关键字..." />
+                <select id="traj-filter" class="pill-select-sm">
+                  <option value="">精确类型：全部</option>
+                  <option value="user_prompt">user_prompt</option>
+                  <option value="tool_call">tool_call</option>
+                  <option value="bridge_call_start">bridge_call_start</option>
+                  <option value="bridge_call_end">bridge_call_end</option>
+                  <option value="subagent_spawned">subagent_spawned</option>
+                  <option value="subagent_completed">subagent_completed</option>
+                  <option value="model_call_start">model_call_start</option>
+                  <option value="model_call_end">model_call_end</option>
+                  <option value="plan_proposed">plan_proposed</option>
+                  <option value="checkpoint_created">checkpoint_created</option>
+                  <option value="context_compacted">context_compacted</option>
+                  <option value="model_handoff">model_handoff</option>
+                  <option value="diff_applied">diff_applied</option>
+                </select>
+              </div>
+            </div>
+            <p class="hint">点击任意事件右侧「⑂ 从此步分叉」，即可从该历史节点创建新分支并切换为任意 AI 娘 / 订阅制桥接模型继续执行。</p>
+            <div id="trajectory-list" class="trajectory-list trajectory-rail"></div>
+          </div>
+
+          <!-- Pane 2: Run Diff -->
+          <div id="traj-pane-diff" class="traj-pane hidden">
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr auto; align-items: end; margin-bottom:12px;">
+              <div class="field" style="margin-bottom:0">
+                <label>左侧基准会话 (Left Session)</label>
+                <select id="traj-diff-left" class="input"></select>
+              </div>
+              <div class="field" style="margin-bottom:0">
+                <label>右侧对比会话 (Right Session)</label>
+                <select id="traj-diff-right" class="input"></select>
+              </div>
+              <button id="btn-traj-diff" class="btn btn-glow btn-sm">⇄ 对比运行</button>
+            </div>
+            <div id="traj-diff-kpis" class="stats-grid-4" style="margin-bottom:12px;"></div>
+            <div id="traj-diff-viewer" class="list-stack">
+              <div class="hint" style="margin:0">选择两个会话并点击「⇄ 对比运行」以查看成本、Token、耗时与步骤对齐差异。</div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -767,9 +1075,311 @@ print(resp.choices[0].message.content)</pre>
         <div class="glass-card">
           <div class="card-header">
             <h3>五大平台优势融合与跨订阅制桥接矩阵</h3>
-            <span class="chip chip-ok">v3.0 Edition</span>
+            <span class="chip chip-ok">v7.0 Ω Edition</span>
           </div>
           <div id="matrix-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 10: Knowledge Base / FTS5 Hybrid RAG (v7.0 Ω) -->
+      <section id="view-knowledge" class="view">
+        <div class="stats-grid-4" id="kb-kpis"></div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <h3>📚 知识库混合检索 (SQLite FTS5 + BM25 + CJK 召回)</h3>
+              <span class="chip chip-cyan" id="kb-fts-badge">探测中...</span>
+            </div>
+            <div class="row-actions">
+              <button id="btn-kb-refresh" class="btn btn-soft btn-xs">↻ 刷新</button>
+              <button id="btn-kb-index-ws" class="btn btn-soft btn-xs">⚡ 索引当前工作区</button>
+              <button id="btn-kb-add-doc" class="btn btn-glow btn-xs">+ 录入文档</button>
+            </div>
+          </div>
+
+          <div class="form-grid" style="grid-template-columns: 1fr 180px 90px auto; align-items: end;">
+            <div class="field" style="margin-bottom:0">
+              <label>语义 / 关键词检索 Query</label>
+              <input id="kb-search-input" class="input" placeholder="输入检索问题（支持中英文混合、符号名、路径等）..." />
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>Collection 集合</label>
+              <select id="kb-collection-filter" class="input">
+                <option value="">全部集合</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>Top-K</label>
+              <input id="kb-search-topk" class="input" type="number" min="1" max="30" value="8" />
+            </div>
+            <div class="row-actions">
+              <button id="btn-kb-search" class="btn btn-glow btn-sm">🔍 检索</button>
+              <button id="btn-kb-retrieve" class="btn btn-soft btn-sm" title="预览直接注入 LLM Prompt 的压缩上下文">◫ 上下文预览</button>
+            </div>
+          </div>
+
+          <div id="kb-search-results" class="kb-results-grid" style="margin-top:14px;">
+            <div class="hint" style="margin:0">点击「⚡ 索引当前工作区」或「+ 录入文档」，然后在此检索相关分块与 BM25 分数。</div>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>已索引文档列表</h3>
+            <span class="chip" id="kb-docs-count">0 篇</span>
+          </div>
+          <div id="kb-docs-table" class="table-wrap">
+            <div class="hint" style="margin:0">暂无已索引文档。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 11: Long-Term Memory (v7.0 Ω) -->
+      <section id="view-memory" class="view">
+        <div class="stats-grid-4" id="mem-kpis"></div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <h3>🧠 跨会话长期记忆库</h3>
+              <span class="chip chip-cyan" id="mem-fts-badge">探测中...</span>
+            </div>
+            <div class="row-actions">
+              <button id="btn-mem-refresh" class="btn btn-soft btn-xs">↻ 刷新</button>
+              <button id="btn-mem-extract" class="btn btn-soft btn-xs">✨ 从当前会话提炼</button>
+              <button id="btn-mem-new" class="btn btn-glow btn-xs">+ 新建记忆</button>
+            </div>
+          </div>
+
+          <div class="form-grid" style="grid-template-columns: 1fr 160px auto; align-items: end; margin-bottom:12px;">
+            <div class="field" style="margin-bottom:0">
+              <label>Hybrid Recall 混合召回测试 (FTS5 + CJK + 30天衰减 + 重要度 + 置顶)</label>
+              <input id="mem-recall-input" class="input" placeholder="输入任务上下文或问题，测试跨会话记忆召回排序..." />
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>Scope 作用域</label>
+              <input id="mem-scope-filter" class="input" placeholder="全部 / global" />
+            </div>
+            <div class="row-actions">
+              <button id="btn-mem-recall" class="btn btn-glow btn-sm">⚡ 召回测试</button>
+              <button id="btn-mem-clear-recall" class="btn btn-soft btn-sm hidden">✕ 重置</button>
+            </div>
+          </div>
+
+          <div class="row-actions" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <div id="mem-kind-pills" class="preset-bar">
+              <button type="button" class="preset-chip active" data-mem-kind="all">全部</button>
+              <button type="button" class="preset-chip" data-mem-kind="preference">preference</button>
+              <button type="button" class="preset-chip" data-mem-kind="fact">fact</button>
+              <button type="button" class="preset-chip" data-mem-kind="decision">decision</button>
+              <button type="button" class="preset-chip" data-mem-kind="lesson">lesson</button>
+              <button type="button" class="preset-chip" data-mem-kind="snippet">snippet</button>
+            </div>
+            <label class="toggle-chip"><input id="mem-pinned-only" type="checkbox" /> 仅看置顶</label>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3 id="mem-list-title">记忆条目</h3>
+            <span class="chip chip-indigo" id="mem-count-badge">0 条</span>
+          </div>
+          <div id="mem-cards-grid" class="mem-cards-grid">
+            <div class="hint" style="margin:0">暂无长期记忆，点击「+ 新建记忆」或「✨ 从当前会话提炼」开始积累。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 12: Prompt Studio & A/B Test (v7.0 Ω) -->
+      <section id="view-prompts" class="view">
+        <div class="ps-layout">
+          <div class="glass-card">
+            <div class="card-header">
+              <h3>模板库</h3>
+              <button id="btn-ps-new-tpl" class="btn btn-glow btn-xs">+ 新建模板</button>
+            </div>
+            <div id="ps-template-list" class="list-stack ps-tpl-list">
+              <div class="hint" style="margin:0">加载 Prompt 模板中...</div>
+            </div>
+          </div>
+
+          <div class="ps-main-col">
+            <div class="glass-card">
+              <div class="card-header">
+                <div class="banner-title-row">
+                  <h3 id="ps-tpl-title">选择一个 Prompt 模板</h3>
+                  <span class="chip chip-indigo" id="ps-tpl-meta">-</span>
+                </div>
+                <div class="row-actions">
+                  <select id="ps-version-select" class="pill-select-sm" title="切换版本"></select>
+                  <button id="btn-ps-activate" class="btn btn-soft btn-xs">★ 设为激活</button>
+                  <button id="btn-ps-save-ver" class="btn btn-glow btn-xs">+ 保存新版本</button>
+                  <button id="btn-ps-del-tpl" class="btn btn-danger btn-xs hidden">删除</button>
+                </div>
+              </div>
+              <p id="ps-tpl-desc" class="hint" style="margin-bottom:10px;">左侧内置 6 套工程化 Prompt 模板，支持版本快照、变量渲染、LCS Diff 与双版本 A/B 试跑。</p>
+
+              <div class="field">
+                <label>System Prompt</label>
+                <textarea id="ps-system-editor" class="input mono" rows="6" placeholder="System Prompt..."></textarea>
+              </div>
+              <div class="field">
+                <label>User Template（支持 {{var}} 占位符）</label>
+                <textarea id="ps-user-editor" class="input mono" rows="5" placeholder="User Template..."></textarea>
+              </div>
+              <div class="field" style="margin-bottom:0">
+                <label>版本变更说明 (Notes)</label>
+                <input id="ps-ver-notes" class="input" placeholder="如：强化安全边界约束与输出 JSON 格式..." />
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-header">
+                <div class="seg-tabs" id="ps-tool-tabs">
+                  <button class="seg-tab active" data-ps-tab="render">◫ 变量渲染预览</button>
+                  <button class="seg-tab" data-ps-tab="diff">⇄ 版本 Diff</button>
+                  <button class="seg-tab" data-ps-tab="ab">⚔️ 双版本 A/B 试跑</button>
+                </div>
+                <span class="chip chip-cyan" id="ps-vars-badge">0 变量</span>
+              </div>
+
+              <!-- Pane: Render -->
+              <div id="ps-pane-render" class="ps-pane active">
+                <div id="ps-vars-form" class="form-grid" style="margin-bottom:10px;"></div>
+                <div class="row-actions" style="margin-bottom:10px;">
+                  <button id="btn-ps-render" class="btn btn-glow btn-sm">▶ 预览渲染</button>
+                </div>
+                <div id="ps-render-output" class="ps-render-output"></div>
+              </div>
+
+              <!-- Pane: Diff -->
+              <div id="ps-pane-diff" class="ps-pane hidden">
+                <div class="form-grid" style="grid-template-columns: 140px 140px auto; align-items: end; margin-bottom:10px;">
+                  <div class="field" style="margin-bottom:0">
+                    <label>Version A</label>
+                    <select id="ps-diff-a" class="input"></select>
+                  </div>
+                  <div class="field" style="margin-bottom:0">
+                    <label>Version B</label>
+                    <select id="ps-diff-b" class="input"></select>
+                  </div>
+                  <button id="btn-ps-run-diff" class="btn btn-glow btn-sm">⇄ 对比差异</button>
+                </div>
+                <div id="ps-diff-output" class="list-stack">
+                  <div class="hint" style="margin:0">至少需要 2 个版本才能对比差异（可在上方修改后点击「+ 保存新版本」）。</div>
+                </div>
+              </div>
+
+              <!-- Pane: A/B Test -->
+              <div id="ps-pane-ab" class="ps-pane hidden">
+                <div class="form-grid" style="grid-template-columns: 110px 110px 1fr 1fr auto; align-items: end; margin-bottom:10px;">
+                  <div class="field" style="margin-bottom:0">
+                    <label>Version A</label>
+                    <select id="ps-ab-a" class="input"></select>
+                  </div>
+                  <div class="field" style="margin-bottom:0">
+                    <label>Version B</label>
+                    <select id="ps-ab-b" class="input"></select>
+                  </div>
+                  <div class="field" style="margin-bottom:0">
+                    <label>测试模型</label>
+                    <select id="ps-ab-model" class="input model-select"></select>
+                  </div>
+                  <div class="field" style="margin-bottom:0">
+                    <label>Judge 裁判 (可选)</label>
+                    <select id="ps-ab-judge" class="input"></select>
+                  </div>
+                  <button id="btn-ps-run-ab" class="btn btn-glow btn-sm">⚔️ 开跑 A/B</button>
+                </div>
+                <div class="hint" style="margin-bottom:10px;">将复用上方「变量渲染预览」中的 {{var}} 参数值并发调用两个版本。</div>
+                <div id="ps-ab-output"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 13: Code Intelligence & Dependency Graph (v7.0 Ω) -->
+      <section id="view-code-intel" class="view">
+        <div class="glass-card">
+          <div class="card-header">
+            <div class="banner-title-row">
+              <h3>🕸 代码依赖图谱 &amp; 架构热点扫描</h3>
+              <span class="chip chip-indigo" id="ci-scanned-at">未扫描</span>
+            </div>
+            <div class="row-actions">
+              <button id="btn-ci-rescan" class="btn btn-soft btn-xs">↻ 重新扫描</button>
+              <button id="btn-ci-export-md" class="btn btn-soft btn-xs">⬇ 导出 MD 战报</button>
+              <button id="btn-ci-export-html" class="btn btn-glow btn-xs">⬇ 导出 HTML 战报</button>
+            </div>
+          </div>
+          <div id="ci-kpis" class="stats-grid-6"></div>
+        </div>
+
+        <div class="ci-split">
+          <div class="glass-card">
+            <div class="card-header">
+              <h3>交互式模块依赖图谱 (按目录分层)</h3>
+              <div class="row-actions">
+                <span class="chip chip-danger">红框脉冲=循环依赖</span>
+                <span class="chip chip-cyan">点击节点看详情</span>
+              </div>
+            </div>
+            <div id="ci-graph-box" class="topology-box ci-graph-box">
+              <div class="hint" style="margin:0">点击「↻ 重新扫描」或切换至本页以自动生成 SVG 依赖图谱。</div>
+            </div>
+          </div>
+
+          <div class="ci-side-col">
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>🔥 Top 架构热点文件</h3>
+                <span class="chip" id="ci-hotspots-count">0</span>
+              </div>
+              <div id="ci-hotspots-list" class="list-stack ci-scroll-pane">
+                <div class="hint" style="margin:0">暂无热点数据。</div>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="card-header">
+                <h3>♻️ 循环依赖检测</h3>
+                <span class="chip chip-ok" id="ci-cycles-badge">0 环</span>
+              </div>
+              <div id="ci-cycles-list" class="list-stack ci-scroll-pane" style="max-height:190px;">
+                <div class="hint" style="margin:0">无循环依赖。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-header">
+            <h3>🔎 跨文件符号模糊检索</h3>
+            <span class="chip chip-cyan" id="ci-symbols-count">0 结果</span>
+          </div>
+          <div class="form-grid" style="grid-template-columns: 1fr 160px auto; align-items: end; margin-bottom:10px;">
+            <div class="field" style="margin-bottom:0">
+              <label>符号名关键字（函数 / 类 / 导出常量 / 方法）</label>
+              <input id="ci-symbol-query" class="input" placeholder="如：handleV7, Observability, render, scan..." />
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>符号类型 (kind)</label>
+              <select id="ci-symbol-kind" class="input">
+                <option value="">全部类型</option>
+                <option value="function">function</option>
+                <option value="class">class</option>
+                <option value="method">method</option>
+                <option value="const">const</option>
+                <option value="route">route</option>
+              </select>
+            </div>
+            <button id="btn-ci-symbol-search" class="btn btn-glow btn-sm">检索符号</button>
+          </div>
+          <div id="ci-symbols-table" class="table-wrap">
+            <div class="hint" style="margin:0">输入关键字即可在全仓 AST 词法索引中秒级检索符号定义位置。</div>
+          </div>
         </div>
       </section>
     </main>
@@ -812,5 +1422,7 @@ print(resp.choices[0].message.content)</pre>
   <div id="toast" class="toast hidden"></div>
 
   <script src="/app.js"></script>
+  <script src="/v6-modules.js"></script>
+  <script src="/v7-modules.js"></script>
 </body>
 </html>

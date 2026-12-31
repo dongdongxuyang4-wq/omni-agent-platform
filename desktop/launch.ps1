@@ -1,7 +1,18 @@
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $desktopDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $desktopDir
-$port = if ($env:PORT) { [int]$env:PORT } else { 3880 }
+
+$port = 3880
+if ($env:PORT) {
+    $parsedPort = 0
+    if (-not [int]::TryParse($env:PORT, [ref]$parsedPort) -or $parsedPort -lt 1 -or $parsedPort -gt 65535) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show("Invalid PORT environment variable: '$($env:PORT)'. Must be an integer between 1 and 65535.", 'OmniAgent', 'OK', 'Error') | Out-Null
+        exit 1
+    }
+    $port = $parsedPort
+}
+
 $url = "http://127.0.0.1:$port"
 $healthUrl = "$url/api/v1/health"
 $dataDir = Join-Path $rootDir 'data'
@@ -11,7 +22,7 @@ $profileDir = Join-Path $dataDir 'window-profile'
 
 function Test-ServerReady {
     try {
-        $resp = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec 2
+        $resp = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec 2 -ErrorAction Stop
         return ($resp -and $resp.ok -eq $true)
     } catch {
         return $false
@@ -23,7 +34,7 @@ if (-not (Test-ServerReady)) {
     $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
     if (-not $nodeCmd) {
         Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show('Node.js not found in PATH. Please install Node.js 22+.', 'OmniAgent', 'OK', 'Error') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show('Node.js not found in PATH. Please install Node.js 22.5+.', 'OmniAgent', 'OK', 'Error') | Out-Null
         exit 1
     }
     $serverScript = Join-Path $rootDir 'src\server.mjs'

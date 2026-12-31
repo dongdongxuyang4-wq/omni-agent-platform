@@ -1,4 +1,5 @@
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -11,9 +12,12 @@ import path from 'node:path';
  *
  * Key safety features:
  *  - Auto-detects installed CLIs (`claude`, `codex`, `agy`, `dsh`, `grok`, `gemini`, `ollama`)
- *  - Supports custom executable paths & remote HTTP endpoints (e.g. `dsh web` at localhost:3080)
+ *    via safe direct PATH scanning (no `where.exe` CWD hijack) with 30s status caching
+ *  - Resolves Windows npm `.cmd`/`.bat` shims directly to `node.exe <script.js>` with `shell: false`
+ *  - Scrubs child `process.env` to a strict safe allowlist (never leaks secrets/master keys)
+ *  - Validates `binaryPath`, `httpEndpoint`, `targetSubModel`, `host`, `port`, and bridge IDs
  *  - Call-chain loop guard (`OMNI_CALL_CHAIN`, `OMNI_CALL_DEPTH`, `maxDepth`) prevents infinite A -> B -> A recursion
- *  - Clean `AbortSignal` cancellation and timeout enforcement
+ *  - Clean process-tree termination on timeout or `AbortSignal` cancellation
  *  - One-click snippet generator so each platform can call back into OmniAgent via MCP or OpenAI-compatible API
  */
 export const BRIDGE_DEFS = [
@@ -34,6 +38,7 @@ export const BRIDGE_DEFS = [
       'exec',
       '--sandbox',
       opts.sandboxMode === 'read-only' ? 'read-only' : opts.sandboxMode === 'full-access' ? 'danger-full-access' : 'workspace-write',
+      '--',
       prompt,
     ],
     description: '复用 ChatGPT / Codex 订阅登录，执行精准编码与 diff',
@@ -54,6 +59,7 @@ export const BRIDGE_DEFS = [
     buildArgs: (prompt, opts) => [
       'run',
       ...(opts.targetSubModel ? ['--model', opts.targetSubModel] : []),
+      '--',
       prompt,
     ],
     httpFallback: 'http://127.0.0.1:3080',
@@ -80,50 +86,131 @@ export const BRIDGE_DEFS = [
     name: 'Ollama Local (ollama)',
     modelId: 'bridge/ollama-local',
     binary: 'ollama',
-    buildArgs: (prompt, opts) => ['run', opts.targetSubModel || 'qwen3-coder:latest', prompt],
+    buildArgs: (prompt, opts) => ['run', opts.targetSubModel || 'qwen3-coder:latest', '--', prompt],
     httpFallback: 'http://127.0.0.1:11434/v1',
     description: '调用本机 Ollama 离线开源模型，零成本与高隐私',
   },
 ];
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const BRIDGE_DEF_MAP = new Map(BRIDGE_DEFS.map((b) => [b.id, b]));
+const KNOWN_BRIDGE_IDS = new Set(BRIDGE_DEFS.map((b) => b.id.toLowerCase()));
+
+const SUB_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,128}$/;
+const HOST_RE = /^[a-zA-Z0-9.-]+$|^\[[0-9a-fA-F:]+\]$/;
+const UNSAFE_CMD_ARGS_RE = /[\r\n\0&|^%!<>()"`']/;
+const CONTROL_OR_SHELL_PATH_RE = /[\x00-\x1f\x7f&|^%!<>()"`']/;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+
+const SAFE_ENV_KEYS_UPPER = new Set([
+  'PATH',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'TEMP',
+  'TMP',
+  'SYSTEMROOT',
+  'WINDIR',
+  'LANG',
+  'LC_ALL',
+  'TERM',
+  'COMSPEC',
+  'PATHEXT',
+  'NUMBER_OF_PROCESSORS',
+  'OS',
+]);
+
+const STATUS_CACHE_TTL_MS = 30_000;
+const MAX_STDOUT_BYTES = 256 * 1024;
+const MAX_STDERR_BYTES = 64 * 1024;
+const MIN_TIMEOUT_MS = 1000;
+const MAX_TIMEOUT_MS = 300_000;
 
 export class AgentBridgeService {
   constructor({ db, kernel, trajectory, defaultMaxDepth = 4 } = {}) {
     this.db = db;
     this.kernel = kernel;
     this.trajectory = trajectory;
-    this.defaultMaxDepth = defaultMaxDepth;
+    this.defaultMaxDepth = Math.max(1, Math.floor(Number(defaultMaxDepth) || 4));
     this.overrides = new Map(); // id -> { binaryPath, httpEndpoint, enabled }
+    this._statusCache = new Map(); // id -> { status, expiresAt }
     this._loadOverrides();
   }
 
   _loadOverrides() {
+    this.overrides.clear();
+    this.clearCache();
     if (!this.db) return;
     const saved = this.db.getSetting('bridge_overrides', {});
-    if (saved && typeof saved === 'object') {
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
       for (const [id, cfg] of Object.entries(saved)) {
-        this.overrides.set(id, cfg);
+        if (FORBIDDEN_KEYS.has(id) || !BRIDGE_DEF_MAP.has(id)) continue;
+        if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+        this.overrides.set(id, {
+          binaryPath: typeof cfg.binaryPath === 'string' && cfg.binaryPath ? cfg.binaryPath : null,
+          httpEndpoint: typeof cfg.httpEndpoint === 'string' && cfg.httpEndpoint ? cfg.httpEndpoint : null,
+          enabled: cfg.enabled !== false,
+        });
       }
     }
   }
 
   _saveOverrides() {
     if (!this.db) return;
-    const obj = {};
-    for (const [id, cfg] of this.overrides.entries()) obj[id] = cfg;
+    const obj = Object.create(null);
+    for (const [id, cfg] of this.overrides.entries()) {
+      if (FORBIDDEN_KEYS.has(id) || !BRIDGE_DEF_MAP.has(id)) continue;
+      obj[id] = {
+        binaryPath: cfg.binaryPath ?? null,
+        httpEndpoint: cfg.httpEndpoint ?? null,
+        enabled: cfg.enabled !== false,
+      };
+    }
     this.db.setSetting('bridge_overrides', obj);
   }
 
+  clearCache(id = null) {
+    if (id) {
+      this._statusCache.delete(id);
+    } else {
+      this._statusCache.clear();
+    }
+  }
+
   configureBridge(id, { binaryPath = null, httpEndpoint = null, enabled = true } = {}) {
-    const def = BRIDGE_DEFS.find((b) => b.id === id);
-    if (!def) throw new Error(`Unknown bridge id: ${id}`);
+    if (typeof id !== 'string' || FORBIDDEN_KEYS.has(id) || !BRIDGE_DEF_MAP.has(id)) {
+      throw new Error(`Unknown bridge id: ${id}`);
+    }
+    const def = BRIDGE_DEF_MAP.get(id);
     const prev = this.overrides.get(id) || {};
+
+    let validatedBinaryPath = prev.binaryPath || null;
+    if (binaryPath !== null && binaryPath !== undefined) {
+      if (binaryPath === '') {
+        validatedBinaryPath = null;
+      } else {
+        validatedBinaryPath = validateBridgeBinaryPath(binaryPath, def);
+      }
+    }
+
+    let validatedHttpEndpoint = prev.httpEndpoint || def.httpFallback || null;
+    if (httpEndpoint !== null && httpEndpoint !== undefined) {
+      if (httpEndpoint === '') {
+        validatedHttpEndpoint = def.httpFallback || null;
+      } else {
+        validatedHttpEndpoint = validateHttpEndpoint(httpEndpoint);
+      }
+    }
+
     const next = {
-      binaryPath: binaryPath !== null ? binaryPath : prev.binaryPath || null,
-      httpEndpoint: httpEndpoint !== null ? httpEndpoint : prev.httpEndpoint || def.httpFallback || null,
+      binaryPath: validatedBinaryPath,
+      httpEndpoint: validatedHttpEndpoint,
       enabled: Boolean(enabled),
     };
     this.overrides.set(id, next);
     this._saveOverrides();
+    this.clearCache(id);
     return this.getBridgeStatus(id);
   }
 
@@ -132,12 +219,19 @@ export class AgentBridgeService {
   }
 
   getBridgeStatus(id) {
-    const def = BRIDGE_DEFS.find((b) => b.id === id);
+    if (typeof id !== 'string' || FORBIDDEN_KEYS.has(id)) return null;
+    const def = BRIDGE_DEF_MAP.get(id);
     if (!def) return null;
+
+    const cached = this._statusCache.get(id);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.status };
+    }
+
     const override = this.overrides.get(id) || {};
     const customPath = override.binaryPath;
     const foundPath = customPath || locateBinary(def.binary);
-    return {
+    const status = {
       id: def.id,
       name: def.name,
       modelId: def.modelId,
@@ -149,6 +243,11 @@ export class AgentBridgeService {
       enabled: override.enabled !== false,
       mode: foundPath ? 'cli-ready' : override.httpEndpoint ? 'http-configured' : 'not-installed',
     };
+    this._statusCache.set(id, {
+      status,
+      expiresAt: Date.now() + STATUS_CACHE_TTL_MS,
+    });
+    return { ...status };
   }
 
   /**
@@ -173,16 +272,46 @@ export class AgentBridgeService {
     if (!status) throw new Error(`Unknown bridge agent: ${bridgeId}`);
     if (!status.enabled) throw new Error(`Bridge agent "${status.name}" is disabled.`);
 
-    const def = BRIDGE_DEFS.find((b) => b.id === bridgeId);
+    const promptStr = String(prompt ?? '');
+    if (promptStr.includes('\0')) {
+      throw new Error('Bridge prompt contains disallowed null byte.');
+    }
+
+    let validatedSubModel = null;
+    if (targetSubModel !== null && targetSubModel !== undefined && targetSubModel !== '') {
+      if (typeof targetSubModel !== 'string' || targetSubModel.startsWith('-') || !SUB_MODEL_RE.test(targetSubModel)) {
+        throw new Error(`Invalid targetSubModel: ${String(targetSubModel).slice(0, 64)}`);
+      }
+      validatedSubModel = targetSubModel;
+    }
+
+    const safeMaxDepth = Math.min(
+      this.defaultMaxDepth,
+      Math.max(1, Math.floor(Number(maxDepth) || this.defaultMaxDepth))
+    );
+    const safeTimeoutMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(MIN_TIMEOUT_MS, Math.floor(Number(timeoutMs) || 90_000))
+    );
+
+    const def = BRIDGE_DEF_MAP.get(bridgeId);
     const envChain = process.env.OMNI_CALL_CHAIN
       ? process.env.OMNI_CALL_CHAIN.split(',').map((s) => s.trim()).filter(Boolean)
       : [];
-    const activeChain = Array.isArray(callChain) ? [...callChain] : envChain;
+    const callerChain = Array.isArray(callChain)
+      ? callChain.map((s) => String(s).trim()).filter(Boolean)
+      : [];
+    const mergedSet = new Set([...envChain, ...callerChain]);
+    const normalizedCaller = typeof caller === 'string' ? caller.trim().toLowerCase() : '';
+    if (normalizedCaller && KNOWN_BRIDGE_IDS.has(normalizedCaller)) {
+      mergedSet.add(normalizedCaller);
+    }
+    const activeChain = [...mergedSet];
     const depth = activeChain.length;
 
     // Anti-recursion / infinite loop protection (e.g. Antigravity -> Codex -> Antigravity)
-    if (depth >= maxDepth) {
-      throw new Error(`Bridge call depth limit exceeded (${depth} >= ${maxDepth}): chain=${activeChain.join(' -> ')} -> ${bridgeId}`);
+    if (depth >= safeMaxDepth) {
+      throw new Error(`Bridge call depth limit exceeded (${depth} >= ${safeMaxDepth}): chain=${activeChain.join(' -> ')} -> ${bridgeId}`);
     }
     if (activeChain.includes(bridgeId)) {
       throw new Error(`Circular bridge call blocked: ${activeChain.join(' -> ')} -> ${bridgeId}`);
@@ -198,24 +327,19 @@ export class AgentBridgeService {
         eventType: 'bridge_call_start',
         modelId: status.modelId,
         actor: caller,
-        summary: `Bridge invoke ${caller} → ${status.name}${targetSubModel ? ` (subModel=${targetSubModel})` : ''} [chain: ${nextChain.join(' → ')}]`,
-        payload: { bridgeId, targetSubModel, callChain: nextChain, sandboxMode, installed: status.installed },
+        summary: `Bridge invoke ${caller} → ${status.name}${validatedSubModel ? ` (subModel=${validatedSubModel})` : ''} [chain: ${nextChain.join(' → ')}]`,
+        payload: { bridgeId, targetSubModel: validatedSubModel, callChain: nextChain, sandboxMode, installed: status.installed },
       });
     }
 
     if (status.installed && status.binaryPath) {
-      const args = def.buildArgs(prompt, { sandboxMode, targetSubModel, workspacePath });
+      const args = def.buildArgs(promptStr, { sandboxMode, targetSubModel: validatedSubModel, workspacePath });
       try {
         const res = await runProcess(status.binaryPath, args, {
           cwd: path.resolve(workspacePath),
-          timeoutMs,
+          timeoutMs: safeTimeoutMs,
           signal,
-          env: {
-            ...process.env,
-            OMNI_CALL_CHAIN: nextChain.join(','),
-            OMNI_CALL_DEPTH: String(nextChain.length),
-            OMNI_CALLER: caller,
-          },
+          env: buildSafeEnv({ nextChain, caller }),
         });
         const durationMs = Date.now() - startedAt;
         const output = (res.stdout || res.stderr || '').trim();
@@ -226,8 +350,8 @@ export class AgentBridgeService {
             eventType: 'bridge_call_end',
             modelId: status.modelId,
             actor: status.name,
-            summary: `${status.name} finished via CLI in ${durationMs}ms (exit=${res.exitCode})`,
-            payload: { bridgeId, exitCode: res.exitCode, durationMs, preview: output.slice(0, 400) },
+            summary: `${status.name} finished via CLI in ${durationMs}ms (exit=${res.exitCode}${res.signal ? `, signal=${res.signal}` : ''})`,
+            payload: { bridgeId, exitCode: res.exitCode, signal: res.signal || null, durationMs, preview: output.slice(0, 400) },
           });
         }
         return {
@@ -239,7 +363,8 @@ export class AgentBridgeService {
           binaryPath: status.binaryPath,
           callChain: nextChain,
           exitCode: res.exitCode,
-          content: output || `(Process exited with code ${res.exitCode})`,
+          ...(res.signal ? { signal: res.signal } : {}),
+          content: output || `(Process exited with code ${res.exitCode}${res.signal ? `, signal ${res.signal}` : ''})`,
           durationMs,
         };
       } catch (err) {
@@ -268,9 +393,9 @@ export class AgentBridgeService {
     const content = [
       `[${status.name} | bridge-simulated | caller=${caller} | chain=${nextChain.join(' -> ')}]`,
       `> 本机暂未检测到 \`${def.binary}\` 可执行文件，当前以桥接演练模式返回。安装并登录 \`${def.binary}\`（或在「跨平台桥接」页面指定路径）后，将直接复用你的订阅制账号执行！`,
-      targetSubModel ? `**指定内部模型**: \`${targetSubModel}\`` : null,
+      validatedSubModel ? `**指定内部模型**: \`${validatedSubModel}\`` : null,
       `**沙盒级别**: \`${sandboxMode}\``,
-      `**收到的协同任务**: ${String(prompt).slice(0, 260)}`,
+      `**收到的协同任务**: ${promptStr.slice(0, 260)}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -283,7 +408,7 @@ export class AgentBridgeService {
         modelId: status.modelId,
         actor: status.name,
         summary: `${status.name} responded (bridge-simulated, ${durationMs}ms)`,
-        payload: { bridgeId, mode: 'bridge-simulated', callChain: nextChain, targetSubModel },
+        payload: { bridgeId, mode: 'bridge-simulated', callChain: nextChain, targetSubModel: validatedSubModel },
       });
     }
 
@@ -304,7 +429,14 @@ export class AgentBridgeService {
    * DeepSeek Harness / Grok Build can call *back into* OmniAgent and invoke each other!
    */
   generateReverseConfigs({ host = '127.0.0.1', port = 3880 } = {}) {
-    const base = `http://${host}:${port}`;
+    if (typeof host !== 'string' || !HOST_RE.test(host)) {
+      throw new Error(`Invalid host for reverse configs: ${String(host).slice(0, 64)}`);
+    }
+    const portNum = Number(port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(`Invalid port for reverse configs: ${port}`);
+    }
+    const base = `http://${host}:${portNum}`;
     return {
       codexToml: `# ~/.codex/config.toml — 让 Codex 通过 OmniAgent 调用 DeepSeek Harness / Claude / Gemini / Grok
 [model_providers.omniagent]
@@ -353,80 +485,352 @@ When a task benefits from Codex precision patching or DeepSeek Harness models:
   }
 }
 
-function locateBinary(binName) {
-  const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
+function validateBridgeBinaryPath(binaryPath, def) {
+  if (typeof binaryPath !== 'string' || !binaryPath.trim()) {
+    throw new Error('binaryPath must be a non-empty string.');
+  }
+  if (CONTROL_OR_SHELL_PATH_RE.test(binaryPath)) {
+    throw new Error('binaryPath contains disallowed control or shell metacharacters.');
+  }
+  if (!path.isAbsolute(binaryPath)) {
+    throw new Error('binaryPath must be an absolute path.');
+  }
+  let real;
   try {
-    const out = execFileSync(cmd, [binName], {
-      encoding: 'utf8',
-      timeout: 3000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const first = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
-    return first || null;
+    real = fs.realpathSync(binaryPath);
+  } catch (err) {
+    throw new Error(`binaryPath cannot be resolved: ${err.message}`);
+  }
+  const stat = fs.statSync(real);
+  if (!stat.isFile()) {
+    throw new Error('binaryPath must point to a regular file.');
+  }
+  const base = def.binary.toLowerCase();
+  const allowlist = new Set([
+    base,
+    `${base}.exe`,
+    `${base}.cmd`,
+    `${base}.bat`,
+    `${base}.js`,
+    `${base}.mjs`,
+    `${base}.cjs`,
+  ]);
+  const resolvedBase = path.basename(real).toLowerCase();
+  if (!allowlist.has(resolvedBase)) {
+    throw new Error(`binaryPath basename "${path.basename(real)}" does not match allowlist for bridge "${def.id}"`);
+  }
+  return real;
+}
+
+function validateHttpEndpoint(httpEndpoint) {
+  if (typeof httpEndpoint !== 'string' || !httpEndpoint.trim()) {
+    throw new Error('httpEndpoint must be a non-empty string.');
+  }
+  if (CONTROL_CHARS_RE.test(httpEndpoint)) {
+    throw new Error('httpEndpoint contains disallowed control characters.');
+  }
+  let parsed;
+  try {
+    parsed = new URL(httpEndpoint);
+  } catch {
+    throw new Error(`Invalid httpEndpoint URL: ${httpEndpoint}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`httpEndpoint must use http:// or https:// (got ${parsed.protocol})`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('httpEndpoint must not contain embedded credentials.');
+  }
+  return httpEndpoint;
+}
+
+function buildSafeEnv({ nextChain, caller }) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && SAFE_ENV_KEYS_UPPER.has(k.toUpperCase())) {
+      env[k] = v;
+    }
+  }
+  env.OMNI_CALL_CHAIN = nextChain.join(',');
+  env.OMNI_CALL_DEPTH = String(nextChain.length);
+  env.OMNI_CALLER = String(caller);
+  return env;
+}
+
+/**
+ * Scan PATH directories directly (never invoking `where.exe` from CWD to prevent hijack).
+ */
+function locateBinary(binName) {
+  const pathEnv = process.env.PATH || process.env.Path || '';
+  if (!pathEnv) return null;
+  const dirs = pathEnv.split(path.delimiter);
+  const isWin = process.platform === 'win32';
+  const candidates = isWin
+    ? [`${binName}.exe`, `${binName}.cmd`, `${binName}.bat`, binName]
+    : [binName];
+
+  for (const rawDir of dirs) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, '$1');
+    if (!dir || dir === '.' || dir === './' || dir === '.\\' || !path.isAbsolute(dir)) {
+      continue;
+    }
+    for (const candidateName of candidates) {
+      const fullPath = path.join(dir, candidateName);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        if (!isWin) {
+          fs.accessSync(fullPath, fs.constants.X_OK);
+        }
+        return fullPath;
+      } catch {
+        // Ignore missing/unreadable entries
+      }
+    }
+  }
+
+  // Windows well-known user/Store locations (safe fs-only checks, no CWD lookup)
+  if (isWin) {
+    const extraCandidates = [];
+    const appData = process.env.APPDATA || '';
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+
+    if (binName === 'codex') {
+      // 1. Explicit CODEX_CLI_PATH environment variable
+      if (process.env.CODEX_CLI_PATH && path.isAbsolute(process.env.CODEX_CLI_PATH)) {
+        extraCandidates.push(process.env.CODEX_CLI_PATH);
+      }
+      // 2. Microsoft Store Codex Desktop path recorded in ~/.codex/config.toml (avoids WindowsApps scandir EPERM)
+      const userProfile = process.env.USERPROFILE || '';
+      if (userProfile) {
+        try {
+          const cfgPath = path.join(userProfile, '.codex', 'config.toml');
+          if (fs.existsSync(cfgPath)) {
+            const cfgText = fs.readFileSync(cfgPath, 'utf8');
+            const m = cfgText.match(/CODEX_CLI_PATH\s*=\s*['"]([^'"]+?codex\.exe)['"]/i);
+            if (m && path.isAbsolute(m[1])) extraCandidates.push(m[1]);
+          }
+        } catch {
+          // Ignore unreadable config.toml
+        }
+      }
+      // 3. Standard npm global shim
+      if (appData) extraCandidates.push(path.join(appData, 'npm', 'codex.cmd'));
+      // 4. Last-resort WindowsApps scan (may EPERM on some Windows builds)
+      try {
+        const winApps = path.join(progFiles, 'WindowsApps');
+        if (fs.existsSync(winApps)) {
+          const entries = fs.readdirSync(winApps).filter((d) => /^OpenAI\.Codex_/i.test(d)).sort().reverse();
+          for (const d of entries) {
+            extraCandidates.push(path.join(winApps, d, 'app', 'resources', 'codex.exe'));
+          }
+        }
+      } catch {
+        // WindowsApps directory listing may be restricted on some machines
+      }
+    } else if (binName === 'ollama' && localAppData) {
+      extraCandidates.push(path.join(localAppData, 'Programs', 'Ollama', 'ollama.exe'));
+    } else if (binName === 'claude' && appData) {
+      extraCandidates.push(path.join(appData, 'npm', 'claude.cmd'));
+    }
+
+    for (const candidate of extraCandidates) {
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Ignore missing/unreadable candidates
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Inspect a Windows npm `.cmd`/`.bat` shim to locate its underlying `.js`/`.mjs`/`.cjs` entrypoint
+ * so we can invoke `process.execPath` directly with `shell: false`.
+ */
+function resolveNpmCmdShim(cmdPath) {
+  let content;
+  try {
+    content = fs.readFileSync(cmdPath, 'utf8');
   } catch {
     return null;
   }
+  const dir = path.dirname(cmdPath);
+  const patterns = [
+    /"(?:%~dp0|%dp0%)[\\/]([^"]+\.(?:js|mjs|cjs))"/gi,
+    /"\$basedir[\\/]([^"]+\.(?:js|mjs|cjs))"/gi,
+    /(?:%~dp0|%dp0%)[\\/]([^\s"']+\.(?:js|mjs|cjs))/gi,
+    /\$basedir[\\/]([^\s"']+\.(?:js|mjs|cjs))/gi,
+  ];
+  for (const re of patterns) {
+    let match;
+    while ((match = re.exec(content)) !== null) {
+      const rel = match[1].replace(/[\\/]+/g, path.sep);
+      const resolved = path.resolve(dir, rel);
+      try {
+        if (fs.statSync(resolved).isFile()) {
+          return resolved;
+        }
+      } catch {
+        // Continue checking other matches
+      }
+    }
+  }
+  return null;
+}
+
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => {
+        try { child.kill(); } catch { /* ignore */ }
+      });
+      killer.unref();
+    } catch {
+      try { child.kill(); } catch { /* ignore */ }
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+  }
+  const escalate = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }
+  }, 2000);
+  escalate.unref?.();
 }
 
 function runProcess(exe, args, { cwd, timeoutMs, signal, env }) {
+  if (signal?.aborted) {
+    const err = new Error('Bridge invocation aborted by user');
+    err.name = 'AbortError';
+    return Promise.reject(err);
+  }
+
+  let spawnExe = exe;
+  let spawnArgs = args;
+  let useShell = false;
+
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(exe)) {
+    const jsEntry = resolveNpmCmdShim(exe);
+    if (jsEntry) {
+      spawnExe = process.execPath;
+      spawnArgs = [jsEntry, ...args];
+      useShell = false;
+    } else {
+      for (const arg of args) {
+        if (UNSAFE_CMD_ARGS_RE.test(String(arg))) {
+          return Promise.reject(
+            new Error('Refusing to pass untrusted shell metacharacters through unresolved Windows .cmd/.bat shim.')
+          );
+        }
+      }
+      useShell = true;
+    }
+  }
+
   return new Promise((resolve, reject) => {
-    const isScript = process.platform === 'win32' && /\.(cmd|bat)$/i.test(exe);
-    const child = spawn(exe, args, {
+    const child = spawn(spawnExe, spawnArgs, {
       cwd,
       env,
-      shell: isScript,
+      shell: useShell,
+      detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
-    let stdout = '';
-    let stderr = '';
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let finished = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
 
     const timer = setTimeout(() => {
       if (!finished) {
         finished = true;
-        child.kill('SIGTERM');
+        cleanup();
+        killProcessTree(child);
         reject(new Error(`Bridge process timed out after ${timeoutMs}ms`));
       }
     }, timeoutMs);
+    timer.unref?.();
 
     const onAbort = () => {
       if (!finished) {
         finished = true;
-        clearTimeout(timer);
-        child.kill('SIGTERM');
+        cleanup();
+        killProcessTree(child);
         const err = new Error('Bridge invocation aborted by user');
         err.name = 'AbortError';
         reject(err);
       }
     };
     if (signal) {
-      if (signal.aborted) return onAbort();
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
     child.stdout?.on('data', (d) => {
-      if (stdout.length < 256 * 1024) stdout += d.toString('utf8');
+      if (stdoutBytes >= MAX_STDOUT_BYTES) return;
+      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+      const remaining = MAX_STDOUT_BYTES - stdoutBytes;
+      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+      stdoutChunks.push(slice);
+      stdoutBytes += slice.length;
     });
+
     child.stderr?.on('data', (d) => {
-      if (stderr.length < 64 * 1024) stderr += d.toString('utf8');
+      if (stderrBytes >= MAX_STDERR_BYTES) return;
+      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+      const remaining = MAX_STDERR_BYTES - stderrBytes;
+      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+      stderrChunks.push(slice);
+      stderrBytes += slice.length;
     });
 
     child.on('error', (err) => {
       if (finished) return;
       finished = true;
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
+      cleanup();
       reject(err);
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, termSignal) => {
       if (finished) return;
       finished = true;
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
-      resolve({ exitCode: code ?? 0, stdout, stderr });
+      cleanup();
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      resolve({
+        exitCode: code === null ? 128 : code,
+        signal: termSignal || null,
+        stdout,
+        stderr,
+      });
     });
   });
 }

@@ -1,12 +1,13 @@
 """
-Example: Using the official Python OpenAI SDK against OmniAgent Platform v5.0.
+Example: Using the official Python OpenAI SDK against OmniAgent Platform v6.0 Ω.
 Install: pip install openai
 """
+import os
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://127.0.0.1:3880/v1",
-    api_key="omni-local",  # Replace with an `omni_sk_...` token if external auth is enabled
+    base_url=os.getenv("OMNI_BASE_URL", "http://127.0.0.1:3880/v1"),
+    api_key=os.getenv("OMNI_API_KEY", "omni-local"),  # Set an `omni_sk_...` token if external auth is enabled
 )
 
 resp = client.chat.completions.create(

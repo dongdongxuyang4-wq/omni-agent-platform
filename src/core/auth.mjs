@@ -1,9 +1,15 @@
 import crypto from 'node:crypto';
 
 export const VALID_SCOPES = ['chat', 'orchestrate', 'bridge', 'admin'];
+const MAX_RPM_LIMIT = 10_000;
+const MIN_RPM_LIMIT = 1;
+const DEFAULT_RPM_LIMIT = 60;
+const MAX_EXPIRY_DAYS = 3650;
+const WINDOW_MS = 60_000;
+const CLEANUP_INTERVAL_MS = 60_000;
 
 /**
- * API Token & Scope-Based Permission Manager for OmniAgent v4.5.
+ * API Token & Scope-Based Permission Manager for OmniAgent v6.0.
  * - Tokens are generated as `omni_sk_<random>` and shown in plaintext ONCE at creation.
  * - Only SHA-256 hashes are stored in SQLite.
  * - Enforces fine-grained scopes (`chat`, `orchestrate`, `bridge`, `admin`) and sliding-window RPM limits.
@@ -13,6 +19,33 @@ export class ApiTokenService {
     this.db = db;
     this.logger = logger;
     this.rateWindows = new Map(); // tokenId -> number[] (timestamps ms)
+    this._cleanupTimer = setInterval(() => this._pruneRateWindows(), CLEANUP_INTERVAL_MS);
+    if (this._cleanupTimer.unref) this._cleanupTimer.unref();
+  }
+
+  stop() {
+    if (this._cleanupTimer) {
+      clearInterval(this._cleanupTimer);
+      this._cleanupTimer = null;
+    }
+  }
+
+  _pruneRateWindows(nowMs = Date.now()) {
+    for (const [id, timestamps] of this.rateWindows.entries()) {
+      const fresh = timestamps.filter((ts) => nowMs - ts < WINDOW_MS);
+      if (fresh.length === 0) {
+        this.rateWindows.delete(id);
+      } else if (fresh.length !== timestamps.length) {
+        this.rateWindows.set(id, fresh);
+      }
+    }
+  }
+
+  _getById(id) {
+    const row = this.db.raw
+      .prepare('SELECT id, name, prefix, scopes_json, rpm_limit, usage_count, enabled, last_used_at, expires_at, created_at FROM api_tokens WHERE id = ? LIMIT 1')
+      .get(id);
+    return row ? hydrateToken(row) : null;
   }
 
   list() {
@@ -22,7 +55,7 @@ export class ApiTokenService {
       .map(hydrateToken);
   }
 
-  create({ name, scopes = ['chat', 'orchestrate'], rpmLimit = 60, expiresInDays = null }) {
+  create({ name, scopes = ['chat', 'orchestrate'], rpmLimit = DEFAULT_RPM_LIMIT, expiresInDays = null }) {
     const cleanName = String(name || '').trim();
     if (!cleanName) throw new Error('Token name is required');
     const cleanScopes = Array.isArray(scopes)
@@ -30,32 +63,44 @@ export class ApiTokenService {
       : ['chat'];
     if (cleanScopes.length === 0) throw new Error('At least one valid scope is required');
 
+    const safeRpm = clampRpmLimit(rpmLimit);
+
+    let expiresAt = null;
+    if (expiresInDays !== null && expiresInDays !== undefined && expiresInDays !== '') {
+      const days = Number(expiresInDays);
+      if (!Number.isFinite(days) || days <= 0 || days > MAX_EXPIRY_DAYS) {
+        throw new Error(`expiresInDays must be a finite number greater than 0 and at most ${MAX_EXPIRY_DAYS}`);
+      }
+      expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+    }
+
     const secret = `omni_sk_${crypto.randomBytes(24).toString('base64url')}`;
-    const prefix = `${secret.slice(0, 12)}••••${secret.slice(-4)}`;
+    const prefix = `${secret.slice(0, 12)}••••`;
     const tokenHash = hashToken(secret);
-    const id = `tok_${crypto.randomUUID().slice(0, 10)}`;
+    const id = `tok_${crypto.randomBytes(12).toString('hex')}`;
     const now = new Date().toISOString();
-    const expiresAt = expiresInDays && Number(expiresInDays) > 0
-      ? new Date(Date.now() + Number(expiresInDays) * 86_400_000).toISOString()
-      : null;
 
     this.db.raw.prepare(`
       INSERT INTO api_tokens (id, name, prefix, token_hash, scopes_json, rpm_limit, usage_count, enabled, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
-    `).run(id, cleanName, prefix, tokenHash, JSON.stringify(cleanScopes), Math.max(1, Number(rpmLimit) || 60), expiresAt, now);
+    `).run(id, cleanName, prefix, tokenHash, JSON.stringify(cleanScopes), safeRpm, expiresAt, now);
 
-    this.logger?.info('auth', `Created API token "${cleanName}" (${prefix})`, { scopes: cleanScopes, rpmLimit });
+    this.logger?.info('auth', `Created API token "${cleanName}" (${prefix})`, { scopes: cleanScopes, rpmLimit: safeRpm });
 
     return {
       token: secret, // Returned ONCE!
-      record: this.list().find((t) => t.id === id),
+      record: this._getById(id),
     };
   }
 
   toggle(id, enabled) {
-    this.db.raw.prepare('UPDATE api_tokens SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
-    this.logger?.info('auth', `API token ${id} ${enabled ? 'enabled' : 'revoked'}`);
-    return this.list().find((t) => t.id === id) || null;
+    const isEnabled = Boolean(enabled);
+    this.db.raw.prepare('UPDATE api_tokens SET enabled = ? WHERE id = ?').run(isEnabled ? 1 : 0, id);
+    if (!isEnabled) {
+      this.rateWindows.delete(id);
+    }
+    this.logger?.info('auth', `API token ${id} ${isEnabled ? 'enabled' : 'revoked'}`);
+    return this._getById(id);
   }
 
   delete(id) {
@@ -66,7 +111,7 @@ export class ApiTokenService {
   }
 
   isEnforced() {
-    return Boolean(process.env.OMNI_API_KEY) || Boolean(this.db.getSetting('enforce_api_auth', false));
+    return Boolean((process.env.OMNI_API_KEY || '').trim()) || Boolean(this.db.getSetting('enforce_api_auth', false));
   }
 
   setEnforced(flag) {
@@ -82,9 +127,20 @@ export class ApiTokenService {
     const token = String(rawToken || '').trim();
     if (!token) return { ok: false, status: 401, error: 'Missing API token' };
 
-    // Master env key grants full access
-    if (process.env.OMNI_API_KEY && token === process.env.OMNI_API_KEY) {
-      return { ok: true, kind: 'env-master', scopes: VALID_SCOPES };
+    // Fail closed if requiredScope is null, empty, or unrecognized
+    if (!VALID_SCOPES.includes(requiredScope)) {
+      this.logger?.warn('auth', `Denied token check for invalid required scope "${String(requiredScope)}"`);
+      return { ok: false, status: 403, error: 'Invalid required scope' };
+    }
+
+    // Master env key grants full access (constant-time SHA-256 digest comparison)
+    const envKey = (process.env.OMNI_API_KEY || '').trim();
+    if (envKey) {
+      const presentedDigest = hashTokenBuffer(token);
+      const expectedDigest = hashTokenBuffer(envKey);
+      if (crypto.timingSafeEqual(presentedDigest, expectedDigest)) {
+        return { ok: true, kind: 'env-master', scopes: [...VALID_SCOPES] };
+      }
     }
 
     const row = this.db.raw
@@ -99,22 +155,26 @@ export class ApiTokenService {
       this.logger?.warn('auth', `Rejected revoked API token "${row.name}"`);
       return { ok: false, status: 403, error: 'API token has been revoked' };
     }
-    if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
-      return { ok: false, status: 403, error: 'API token has expired' };
+    if (row.expires_at !== null && row.expires_at !== undefined && row.expires_at !== '') {
+      const expiresMs = Date.parse(row.expires_at);
+      if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+        return { ok: false, status: 403, error: 'API token has expired' };
+      }
     }
 
-    const scopes = JSON.parse(row.scopes_json || '[]');
-    if (requiredScope && !scopes.includes('admin') && !scopes.includes(requiredScope)) {
+    const scopes = parseScopes(row.scopes_json);
+    if (!scopes.includes('admin') && !scopes.includes(requiredScope)) {
       this.logger?.warn('auth', `Token "${row.name}" missing required scope "${requiredScope}"`);
       return { ok: false, status: 403, error: `Insufficient scope: requires "${requiredScope}"` };
     }
 
     // Sliding 60-second RPM rate limit
+    const limit = clampRpmLimit(row.rpm_limit);
     const nowMs = Date.now();
-    const history = (this.rateWindows.get(row.id) || []).filter((ts) => nowMs - ts < 60_000);
-    if (history.length >= Number(row.rpm_limit || 60)) {
-      this.logger?.warn('auth', `Rate limit exceeded for token "${row.name}" (${row.rpm_limit} RPM)`);
-      return { ok: false, status: 429, error: `Rate limit exceeded (${row.rpm_limit} RPM)` };
+    const history = (this.rateWindows.get(row.id) || []).filter((ts) => nowMs - ts < WINDOW_MS);
+    if (history.length >= limit) {
+      this.logger?.warn('auth', `Rate limit exceeded for token "${row.name}" (${limit} RPM)`);
+      return { ok: false, status: 429, error: `Rate limit exceeded (${limit} RPM)` };
     }
     history.push(nowMs);
     this.rateWindows.set(row.id, history);
@@ -126,8 +186,29 @@ export class ApiTokenService {
   }
 }
 
+function clampRpmLimit(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return DEFAULT_RPM_LIMIT;
+  return Math.min(MAX_RPM_LIMIT, Math.max(MIN_RPM_LIMIT, Math.trunc(n)));
+}
+
+function hashTokenBuffer(raw) {
+  return crypto.createHash('sha256').update(raw).digest();
+}
+
 function hashToken(raw) {
   return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
+function parseScopes(rawJson) {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((s) => typeof s === 'string');
+  } catch {
+    return [];
+  }
 }
 
 function hydrateToken(r) {
@@ -135,8 +216,8 @@ function hydrateToken(r) {
     id: r.id,
     name: r.name,
     prefix: r.prefix,
-    scopes: JSON.parse(r.scopes_json || '[]'),
-    rpmLimit: r.rpm_limit,
+    scopes: parseScopes(r.scopes_json),
+    rpmLimit: clampRpmLimit(r.rpm_limit),
     usageCount: r.usage_count,
     enabled: Boolean(r.enabled),
     lastUsedAt: r.last_used_at,

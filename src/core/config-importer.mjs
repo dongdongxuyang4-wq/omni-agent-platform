@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+const MAX_RULE_FILE_BYTES = 256 * 1024;
+const FORBIDDEN_TOML_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Grok-Build-inspired Unified Config Importer.
  * Eliminates ecosystem fragmentation by importing configurations from:
@@ -27,6 +30,7 @@ export class ConfigImporter {
       { file: 'CLAUDE.md', type: 'claude-code', priority: 100 },
       { file: 'AGENTS.md', type: 'codex', priority: 90 },
       { file: 'GEMINI.md', type: 'antigravity', priority: 95 },
+      { file: path.join('.antigravity', 'rules.md'), type: 'antigravity', priority: 96 },
       { file: path.join('.claude', 'CLAUDE.md'), type: 'claude-code', priority: 98 },
       { file: path.join('.codex', 'AGENTS.md'), type: 'codex', priority: 88 },
       { file: path.join('.grok', 'GROK.md'), type: 'grok-build', priority: 85 },
@@ -35,12 +39,23 @@ export class ConfigImporter {
 
     const importedRules = [];
     const importedMcp = [];
+    const skipped = [];
 
     for (const c of candidates) {
       const full = path.join(root, c.file);
-      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-        const content = fs.readFileSync(full, 'utf8');
-        importedRules.push(this.addRule({ sourceType: c.type, sourcePath: full, content, priority: c.priority }));
+      if (fs.existsSync(full)) {
+        try {
+          const stat = fs.statSync(full);
+          if (!stat.isFile()) continue;
+          if (stat.size > MAX_RULE_FILE_BYTES) {
+            skipped.push({ file: c.file, reason: `Exceeds ${MAX_RULE_FILE_BYTES} byte limit (${stat.size} bytes)` });
+            continue;
+          }
+          const content = fs.readFileSync(full, 'utf8');
+          importedRules.push(this.addRule({ sourceType: c.type, sourcePath: full, content, priority: c.priority }));
+        } catch (err) {
+          skipped.push({ file: c.file, reason: err.message });
+        }
       }
     }
 
@@ -48,10 +63,15 @@ export class ConfigImporter {
     const mcpPath = path.join(root, '.mcp.json');
     if (fs.existsSync(mcpPath)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
-        const servers = parsed.mcpServers || parsed.servers || {};
-        for (const [name, cfg] of Object.entries(servers)) {
-          importedMcp.push(this.upsertMcpServer(name, cfg));
+        const stat = fs.statSync(mcpPath);
+        if (stat.size > MAX_RULE_FILE_BYTES) {
+          importedMcp.push({ error: `.mcp.json exceeds ${MAX_RULE_FILE_BYTES} byte limit` });
+        } else {
+          const parsed = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+          const servers = parsed.mcpServers || parsed.servers || {};
+          for (const [name, cfg] of Object.entries(servers)) {
+            importedMcp.push(this.upsertMcpServer(name, cfg));
+          }
         }
       } catch (err) {
         importedMcp.push({ error: `Failed to parse .mcp.json: ${err.message}` });
@@ -62,6 +82,7 @@ export class ConfigImporter {
       directory: root,
       importedRules,
       importedMcp,
+      ...(skipped.length ? { skipped } : {}),
     };
   }
 
@@ -77,7 +98,6 @@ export class ConfigImporter {
     }
 
     if (sourceType === 'grok-toml') {
-      // Lightweight TOML key/value parser for ~/.grok/config.toml
       const parsed = parseSimpleToml(content);
       const summary = JSON.stringify(parsed, null, 2);
       const rule = this.addRule({
@@ -92,21 +112,48 @@ export class ConfigImporter {
     const rule = this.addRule({
       sourceType: sourceType || 'custom',
       sourcePath: name,
-      content: String(content || ''),
+      content: String(content || '').slice(0, MAX_RULE_FILE_BYTES),
       priority: 100,
     });
     return { type: sourceType, importedRules: [rule] };
   }
 
+  /**
+   * Deduplicated upsert keyed on `(source_type, source_path)` so re-importing
+   * never duplicates rule tokens in the stable prompt prefix.
+   */
   addRule({ sourceType, sourcePath, content, priority = 100 }) {
+    const safeType = String(sourceType || 'custom');
+    const safePath = String(sourcePath || 'manual');
+    const safeContent = String(content || '');
+    const existing = this.db.raw
+      .prepare('SELECT id, enabled, created_at FROM imported_rules WHERE source_type = ? AND source_path = ?')
+      .get(safeType, safePath);
+
+    if (existing) {
+      this.db.raw.prepare(`
+        UPDATE imported_rules SET content = ?, priority = ?, enabled = 1 WHERE id = ?
+      `).run(safeContent, priority, existing.id);
+      return {
+        id: existing.id,
+        sourceType: safeType,
+        sourcePath: safePath,
+        content: safeContent,
+        enabled: true,
+        priority,
+        createdAt: existing.created_at,
+        updated: true,
+      };
+    }
+
     const id = `rule_${crypto.randomUUID().slice(0, 10)}`;
     const now = new Date().toISOString();
     this.db.raw.prepare(`
       INSERT INTO imported_rules (id, source_type, source_path, content, enabled, priority, created_at)
       VALUES (?, ?, ?, ?, 1, ?, ?)
-    `).run(id, sourceType, sourcePath, content, priority, now);
+    `).run(id, safeType, safePath, safeContent, priority, now);
 
-    return { id, sourceType, sourcePath, content, enabled: true, priority, createdAt: now };
+    return { id, sourceType: safeType, sourcePath: safePath, content: safeContent, enabled: true, priority, createdAt: now };
   }
 
   listRules() {
@@ -135,7 +182,12 @@ export class ConfigImporter {
   }
 
   upsertMcpServer(name, cfg) {
-    const id = `mcp_${name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`;
+    const rawName = String(name || 'server');
+    const slug = rawName.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '');
+    const needsHash = !slug || /[^\x20-\x7e]/.test(rawName);
+    const id = needsHash
+      ? `mcp_${slug || 'srv'}_${crypto.createHash('sha1').update(rawName).digest('hex').slice(0, 8)}`
+      : `mcp_${slug}`;
     const transport = cfg.url || cfg.endpoint ? 'http' : 'stdio';
     const endpoint = cfg.url || cfg.endpoint || cfg.command || '';
     const args = JSON.stringify(cfg.args || []);
@@ -152,33 +204,42 @@ export class ConfigImporter {
         endpoint = excluded.endpoint,
         args = excluded.args,
         env = excluded.env
-    `).run(id, name, transport, endpoint, args, env, tools, now);
+    `).run(id, rawName, transport, endpoint, args, env, tools, now);
 
-    return { id, name, transport, endpoint, args: cfg.args || [], status: 'configured' };
+    return { id, name: rawName, transport, endpoint, args: cfg.args || [], status: 'configured' };
   }
 }
 
 function parseSimpleToml(raw) {
-  const result = {};
+  const result = Object.create(null);
   let section = null;
   for (const line of String(raw || '').split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const secMatch = trimmed.match(/^\[([^\]]+)\]$/);
     if (secMatch) {
-      section = secMatch[1].trim();
-      if (!result[section]) result[section] = {};
+      const secName = secMatch[1].trim();
+      const parts = secName.split('.');
+      if (FORBIDDEN_TOML_KEYS.has(secName) || parts.some((p) => FORBIDDEN_TOML_KEYS.has(p.trim()))) {
+        section = null;
+        continue;
+      }
+      section = secName;
+      if (!result[section]) result[section] = Object.create(null);
       continue;
     }
     const kv = trimmed.match(/^([a-zA-Z0-9_.-]+)\s*=\s*(.+)$/);
     if (kv) {
       const key = kv[1].trim();
+      if (FORBIDDEN_TOML_KEYS.has(key) || key.split('.').some((p) => FORBIDDEN_TOML_KEYS.has(p))) {
+        continue;
+      }
       let val = kv[2].trim();
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
       } else if (val === 'true') val = true;
       else if (val === 'false') val = false;
-      else if (!Number.isNaN(Number(val))) val = Number(val);
+      else if (val !== '' && !Number.isNaN(Number(val))) val = Number(val);
       if (section) result[section][key] = val;
       else result[key] = val;
     }

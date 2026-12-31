@@ -1,3 +1,30 @@
+const MAX_SUMMARY_CHARS = 6000;
+
+function safeStringify(value) {
+  const seen = new WeakSet();
+  try {
+    return JSON.stringify(value, (_key, val) => {
+      if (typeof val === 'bigint') return val.toString();
+      if (val && typeof val === 'object') {
+        if (seen.has(val)) return '[Circular]';
+        seen.add(val);
+      }
+      return val;
+    }) || '';
+  } catch {
+    return String(value ?? '');
+  }
+}
+
+function isCjkCodePoint(code) {
+  return (
+    (code >= 0x4e00 && code <= 0x9fff) || // CJK Unified Ideographs
+    (code >= 0x3400 && code <= 0x4dbf) || // CJK Unified Ideographs Extension A
+    (code >= 0x3040 && code <= 0x30ff) || // Hiragana & Katakana
+    (code >= 0xac00 && code <= 0xd7af)    // Hangul Syllables
+  );
+}
+
 /**
  * Anti-degradation Context Compactor & Prefix-Cache Prompt Optimizer.
  *
@@ -14,21 +41,23 @@ export class ContextManager {
   }
 
   estimateTokens(text) {
-    if (!text) return 0;
-    const str = typeof text === 'string' ? text : JSON.stringify(text);
-    // Mixed CJK + ASCII heuristic
+    if (text === null || text === undefined || text === '') return 0;
+    const str = typeof text === 'string' ? text : safeStringify(text);
+    if (!str) return 0;
+
     let cjk = 0;
     for (let i = 0; i < str.length; i++) {
-      if (str.charCodeAt(i) > 0x2e80) cjk++;
+      if (isCjkCodePoint(str.charCodeAt(i))) cjk++;
     }
     const ascii = str.length - cjk;
     return Math.ceil(ascii / 3.8 + cjk * 0.9);
   }
 
   buildCacheOrderedPrompt({ systemPrompt, rules = [], tools = [], memorySummary = '', messages = [] }) {
+    const safeSystemPrompt = String(systemPrompt ?? '').trim();
     // 1. Immutable stable prefix (cacheable across every turn!)
     const staticPrefixParts = [
-      systemPrompt.trim(),
+      safeSystemPrompt,
       rules.length
         ? `\n\n# Imported Project Rules (Unified AGENTS/CLAUDE/GEMINI)\n${rules
             .filter((r) => r.enabled)
@@ -44,22 +73,24 @@ export class ContextManager {
     const stableTokens = this.estimateTokens(stablePrefix);
 
     // 2. Semi-stable compacted summary
-    const memoryBlock = memorySummary ? `# Compacted Session Memory\n${memorySummary}` : '';
+    const safeMemory = String(memorySummary ?? '');
+    const memoryBlock = safeMemory ? `# Compacted Session Memory\n${safeMemory}` : '';
     const memoryTokens = this.estimateTokens(memoryBlock);
 
     // 3. Dynamic conversation tail
-    const tailText = messages.map((m) => `[${m.role}] ${m.content}`).join('\n');
+    const safeMessages = Array.isArray(messages) ? messages : [];
+    const tailText = safeMessages.map((m) => `[${m?.role ?? 'user'}] ${m?.content ?? ''}`).join('\n');
     const tailTokens = this.estimateTokens(tailText);
 
     const totalInputTokens = stableTokens + memoryTokens + tailTokens;
     // Estimate realistic prefix cache hits when prior turns share identical stable prefix
-    const hasHistory = messages.length > 1;
+    const hasHistory = safeMessages.length > 1;
     const cachedTokens = hasHistory ? stableTokens + Math.floor(memoryTokens * 0.85) : 0;
 
     return {
       stablePrefix,
       memoryBlock,
-      messages,
+      messages: safeMessages,
       metrics: {
         stableTokens,
         memoryTokens,
@@ -72,7 +103,9 @@ export class ContextManager {
   }
 
   shouldCompact({ currentTokens, contextWindow, threshold = 0.48 }) {
-    const ratio = contextWindow > 0 ? currentTokens / contextWindow : 0;
+    const tokens = Number(currentTokens || 0);
+    const windowSize = Number(contextWindow || 0);
+    const ratio = windowSize > 0 ? tokens / windowSize : 0;
     return {
       needed: ratio >= threshold,
       ratio: Number(ratio.toFixed(3)),
@@ -82,30 +115,38 @@ export class ContextManager {
 
   /**
    * Compact older turns into a dense structured handoff digest so models never suffer mid-context amnesia.
+   * Caps accumulated summary at MAX_SUMMARY_CHARS keeping the newest tail.
    */
   compactMessages(messages, { keepLast = 6, existingSummary = '' } = {}) {
-    if (messages.length <= keepLast) {
-      return { compacted: false, summary: existingSummary, messages, savedTokens: 0 };
+    const safeMessages = Array.isArray(messages) ? messages : [];
+    if (safeMessages.length <= keepLast) {
+      return { compacted: false, summary: String(existingSummary ?? ''), messages: safeMessages, savedTokens: 0 };
     }
 
-    const head = messages.slice(0, messages.length - keepLast);
-    const tail = messages.slice(messages.length - keepLast);
+    const head = safeMessages.slice(0, safeMessages.length - keepLast);
+    const tail = safeMessages.slice(safeMessages.length - keepLast);
     const beforeTokens = this.estimateTokens(head);
 
     const keyFacts = [];
     for (const msg of head) {
-      const content = String(msg.content || '').replace(/\s+/g, ' ').trim();
+      const content = String(msg?.content ?? '').replace(/\s+/g, ' ').trim();
       if (!content) continue;
-      keyFacts.push(`- (${msg.role}) ${content.slice(0, 180)}${content.length > 180 ? '...' : ''}`);
+      keyFacts.push(`- (${msg?.role ?? 'user'}) ${content.slice(0, 180)}${content.length > 180 ? '...' : ''}`);
     }
 
-    const nextSummary = [
-      existingSummary ? `${existingSummary.trim()}\n` : '',
+    const safeExisting = String(existingSummary ?? '').trim();
+    let nextSummary = [
+      safeExisting ? `${safeExisting}\n` : '',
       `Compacted ${head.length} earlier messages:`,
       ...keyFacts.slice(-12),
     ]
       .filter(Boolean)
       .join('\n');
+
+    if (nextSummary.length > MAX_SUMMARY_CHARS) {
+      const marker = '...(older summary truncated)\n';
+      nextSummary = marker + nextSummary.slice(-(MAX_SUMMARY_CHARS - marker.length));
+    }
 
     const afterTokens = this.estimateTokens(nextSummary);
     const savedTokens = Math.max(0, beforeTokens - afterTokens);

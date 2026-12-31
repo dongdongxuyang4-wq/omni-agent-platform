@@ -5,11 +5,49 @@ import crypto from 'node:crypto';
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'data', '.next', 'dist', 'build', '.cache']);
 const MAX_SNAPSHOT_FILE_BYTES = 200 * 1024;
 const MAX_SNAPSHOT_FILES = 120;
+const BINARY_PROBE_BYTES = 8192;
+
+function normalizeForCompare(p) {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function realpathDeepestAncestor(targetPath) {
+  const abs = path.resolve(targetPath);
+  const tail = [];
+  let cursor = abs;
+
+  while (true) {
+    if (fs.existsSync(cursor)) {
+      try {
+        const real = fs.realpathSync(cursor);
+        return tail.length ? path.join(real, ...tail.reverse()) : real;
+      } catch {
+        // Continue walking up if lstat/realpath fails
+      }
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return abs;
+    tail.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+function isContainedPath(rootDir, targetPath) {
+  const realRoot = normalizeForCompare(realpathDeepestAncestor(rootDir));
+  const realTarget = normalizeForCompare(realpathDeepestAncestor(targetPath));
+  return realTarget === realRoot || realTarget.startsWith(realRoot + path.sep);
+}
+
+function isBinaryBuffer(buf) {
+  if (!buf || buf.length === 0) return false;
+  return buf.subarray(0, BINARY_PROBE_BYTES).includes(0);
+}
 
 /**
  * Grok-Build-inspired Workspace Checkpointing & Instant Rewind Manager.
- * Captures lightweight content-addressed workspace file snapshots before risky steps
- * and allows one-click rollback / rewind to any checkpoint.
+ * Captures lightweight binary-safe content-addressed workspace file snapshots
+ * and allows one-click rollback / rewind (including removing post-checkpoint files).
  */
 export class CheckpointManager {
   constructor(db, kernel, trajectory) {
@@ -22,10 +60,10 @@ export class CheckpointManager {
     const resolvedRoot = path.resolve(workspacePath);
     const files = {};
     let fileCount = 0;
+    let truncated = false;
 
     if (fs.existsSync(resolvedRoot) && fs.statSync(resolvedRoot).isDirectory()) {
       const walk = (dir) => {
-        if (fileCount >= MAX_SNAPSHOT_FILES) return;
         let entries = [];
         try {
           entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -33,23 +71,43 @@ export class CheckpointManager {
           return;
         }
         for (const entry of entries) {
-          if (fileCount >= MAX_SNAPSHOT_FILES) break;
           if (IGNORED_DIRS.has(entry.name)) continue;
           const full = path.join(dir, entry.name);
+          if (entry.isSymbolicLink()) continue;
+          if (!isContainedPath(resolvedRoot, full)) continue;
+
           if (entry.isDirectory()) {
             walk(full);
           } else if (entry.isFile()) {
+            if (fileCount >= MAX_SNAPSHOT_FILES) {
+              truncated = true;
+              return;
+            }
             try {
               const stat = fs.statSync(full);
               if (stat.size <= MAX_SNAPSHOT_FILE_BYTES) {
                 const rel = path.relative(resolvedRoot, full).replace(/\\/g, '/');
-                const content = fs.readFileSync(full, 'utf8');
-                const hash = crypto.createHash('sha256').update(content).digest('hex').slice(0, 12);
-                files[rel] = { hash, size: stat.size, content };
+                const buf = fs.readFileSync(full);
+                const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+                if (isBinaryBuffer(buf)) {
+                  files[rel] = {
+                    hash,
+                    size: stat.size,
+                    encoding: 'base64',
+                    data: buf.toString('base64'),
+                  };
+                } else {
+                  files[rel] = {
+                    hash,
+                    size: stat.size,
+                    encoding: 'utf8',
+                    content: buf.toString('utf8'),
+                  };
+                }
                 fileCount++;
               }
             } catch {
-              // Skip unreadable/binary files safely
+              // Skip unreadable files safely
             }
           }
         }
@@ -62,48 +120,84 @@ export class CheckpointManager {
     const snapshot = {
       root: resolvedRoot,
       fileCount,
+      truncated,
       files,
     };
 
     this.db.raw.prepare(`
-      INSERT INTO checkpoints (id, session_id, label, description, workspace_path, snapshot_json, trajectory_event_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, sessionId, label, description, resolvedRoot, JSON.stringify(snapshot), trajectoryEventId, now);
+      INSERT INTO checkpoints (id, session_id, label, description, workspace_path, snapshot_json, file_count, trajectory_event_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, sessionId, label, description, resolvedRoot, JSON.stringify(snapshot), fileCount, trajectoryEventId, now);
 
-    const record = { id, sessionId, label, description, workspacePath: resolvedRoot, fileCount, trajectoryEventId, createdAt: now };
-    this.trajectory.append({
+    let effectiveEventId = trajectoryEventId;
+    const ev = this.trajectory.append({
       sessionId,
       eventType: 'checkpoint_created',
       actor: 'checkpoint-manager',
-      summary: `Checkpoint "${label}" created (${fileCount} files snapshotted)`,
-      payload: { checkpointId: id, fileCount, label },
+      summary: `Checkpoint "${label}" created (${fileCount} files snapshotted${truncated ? ', truncated' : ''})`,
+      payload: { checkpointId: id, fileCount, truncated, label },
     });
-    this.kernel.runHook('on_checkpoint', { action: 'capture', checkpoint: record });
+
+    if (!effectiveEventId && ev?.id) {
+      effectiveEventId = ev.id;
+      this.db.raw.prepare('UPDATE checkpoints SET trajectory_event_id = ? WHERE id = ?').run(ev.id, id);
+    }
+
+    const record = {
+      id,
+      sessionId,
+      label,
+      description,
+      workspacePath: resolvedRoot,
+      fileCount,
+      truncated,
+      trajectoryEventId: effectiveEventId,
+      createdAt: now,
+    };
+
+    if (this.kernel && typeof this.kernel.runHook === 'function') {
+      Promise.resolve(this.kernel.runHook('on_checkpoint', { action: 'capture', checkpoint: record })).catch(() => {});
+    }
     return record;
   }
 
   list(sessionId) {
-    return this.db.raw
-      .prepare('SELECT id, session_id, label, description, workspace_path, snapshot_json, trajectory_event_id, created_at FROM checkpoints WHERE session_id = ? ORDER BY created_at DESC')
-      .all(sessionId)
-      .map((r) => {
-        let fileCount = 0;
-        try {
-          fileCount = JSON.parse(r.snapshot_json).fileCount || 0;
-        } catch {
-          fileCount = 0;
+    const rows = this.db.raw
+      .prepare(
+        'SELECT id, session_id, label, description, workspace_path, file_count, trajectory_event_id, created_at FROM checkpoints WHERE session_id = ? ORDER BY created_at DESC'
+      )
+      .all(sessionId);
+
+    return rows.map((r) => {
+      let fileCount = Number(r.file_count || 0);
+      // Graceful fallback only for legacy rows migrated before file_count was stored
+      if (fileCount === 0) {
+        const legacy = this.db.raw
+          .prepare('SELECT snapshot_json FROM checkpoints WHERE id = ?')
+          .get(r.id);
+        if (legacy?.snapshot_json) {
+          try {
+            const parsed = JSON.parse(legacy.snapshot_json);
+            fileCount = Number(parsed.fileCount ?? Object.keys(parsed.files || {}).length) || 0;
+            if (fileCount > 0) {
+              this.db.raw.prepare('UPDATE checkpoints SET file_count = ? WHERE id = ?').run(fileCount, r.id);
+            }
+          } catch {
+            fileCount = 0;
+          }
         }
-        return {
-          id: r.id,
-          sessionId: r.session_id,
-          label: r.label,
-          description: r.description,
-          workspacePath: r.workspace_path,
-          fileCount,
-          trajectoryEventId: r.trajectory_event_id,
-          createdAt: r.created_at,
-        };
-      });
+      }
+      return {
+        id: r.id,
+        sessionId: r.session_id,
+        label: r.label,
+        description: r.description,
+        workspacePath: r.workspace_path,
+        fileCount,
+        trajectoryEventId: r.trajectory_event_id,
+        createdAt: r.created_at,
+      };
+    });
   }
 
   restore(checkpointId, { dryRun = false } = {}) {
@@ -112,14 +206,60 @@ export class CheckpointManager {
 
     const snapshot = JSON.parse(row.snapshot_json);
     const root = path.resolve(snapshot.root);
+    const snapshotFiles = snapshot.files || {};
+    const snapshotKeySet = new Set(Object.keys(snapshotFiles).map((k) => k.replace(/\\/g, '/')));
     const restored = [];
+    const deleted = [];
 
-    for (const [rel, meta] of Object.entries(snapshot.files || {})) {
+    // 1. Delete files created after the checkpoint (respecting ignore list & symlink containment)
+    if (fs.existsSync(root) && fs.statSync(root).isDirectory()) {
+      const scanForRemoval = (dir) => {
+        let entries = [];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (IGNORED_DIRS.has(entry.name)) continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isSymbolicLink()) continue;
+          if (!isContainedPath(root, full)) continue;
+
+          if (entry.isDirectory()) {
+            scanForRemoval(full);
+          } else if (entry.isFile()) {
+            const rel = path.relative(root, full).replace(/\\/g, '/');
+            if (!snapshotKeySet.has(rel)) {
+              if (!dryRun) {
+                try {
+                  fs.unlinkSync(full);
+                } catch {
+                  continue;
+                }
+              }
+              deleted.push(rel);
+            }
+          }
+        }
+      };
+      scanForRemoval(root);
+    }
+
+    // 2. Restore snapshot files (binary-safe + legacy UTF-8/string entries)
+    for (const [rawRel, meta] of Object.entries(snapshotFiles)) {
+      const rel = rawRel.replace(/\\/g, '/');
       const target = path.resolve(root, rel);
-      if (!target.startsWith(root + path.sep) && target !== root) continue;
+      if (!isContainedPath(root, target)) continue;
       if (!dryRun) {
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, meta.content, 'utf8');
+        if (typeof meta === 'string') {
+          fs.writeFileSync(target, meta, 'utf8');
+        } else if (meta && meta.encoding === 'base64') {
+          fs.writeFileSync(target, Buffer.from(meta.data ?? meta.content ?? '', 'base64'));
+        } else {
+          fs.writeFileSync(target, meta?.content ?? meta?.data ?? '', 'utf8');
+        }
       }
       restored.push(rel);
     }
@@ -129,8 +269,8 @@ export class CheckpointManager {
         sessionId: row.session_id,
         eventType: 'checkpoint_restored',
         actor: 'checkpoint-manager',
-        summary: `Rewound workspace to checkpoint "${row.label}" (${restored.length} files restored)`,
-        payload: { checkpointId, label: row.label, restoredCount: restored.length },
+        summary: `Rewound workspace to checkpoint "${row.label}" (${restored.length} restored, ${deleted.length} removed)`,
+        payload: { checkpointId, label: row.label, restoredCount: restored.length, deletedCount: deleted.length },
       });
     }
 
@@ -141,6 +281,8 @@ export class CheckpointManager {
       dryRun,
       restoredFiles: restored,
       restoredCount: restored.length,
+      deletedFiles: deleted,
+      deletedCount: deleted.length,
     };
   }
 }
