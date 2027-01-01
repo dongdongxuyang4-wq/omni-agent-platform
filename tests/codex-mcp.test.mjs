@@ -107,7 +107,7 @@ test('bin/omni-mcp.mjs stdio handshake, tools/list, and offline in-process tools
     assert.deepEqual(ping.result, {});
 
     const list = await client.request('tools/list');
-    assert.ok(list.result.tools.length >= 11);
+    assert.ok(list.result.tools.length >= 14);
     const names = new Set(list.result.tools.map((t) => t.name));
     for (const expected of [
       'omni_list_models',
@@ -121,6 +121,9 @@ test('bin/omni-mcp.mjs stdio handshake, tools/list, and offline in-process tools
       'omni_rag_search',
       'omni_code_intel',
       'omni_security_audit',
+      'omni_antigravity_status',
+      'omni_antigravity_conversations',
+      'omni_antigravity_send',
     ]) {
       assert.ok(names.has(expected), `Missing MCP tool: ${expected}`);
     }
@@ -283,7 +286,11 @@ test('HTTP /api/v1/mcp/gateway exposes v7 co-pilot tools and enforces orchestrat
   }
 });
 
-test('AgentBridgeService auto-detects WindowsApps Codex CLI on this machine', () => {
+test('AgentBridgeService auto-detects WindowsApps Codex CLI on this machine', (t) => {
+  if (process.env.CI === 'true') {
+    t.skip('Local Codex Desktop installation is not present on CI runners');
+    return;
+  }
   const { services } = createOmniPlatform({
     dbPath: ':memory:',
     startScheduler: false,
@@ -294,6 +301,15 @@ test('AgentBridgeService auto-detects WindowsApps Codex CLI on this machine', ()
     const codex = bridges.find((b) => b.id === 'codex');
     assert.ok(codex, 'codex bridge definition should exist');
     if (process.platform === 'win32') {
+      const hasCodexHint = Boolean(
+        process.env.CODEX_CLI_PATH ||
+        fs.existsSync(path.join(process.env.USERPROFILE || '', '.codex', 'config.toml')) ||
+        fs.existsSync(path.join(process.env.APPDATA || '', 'npm', 'codex.cmd'))
+      );
+      if (!hasCodexHint && !codex.installed) {
+        t.skip('Codex CLI is not installed on this Windows host');
+        return;
+      }
       assert.equal(codex.installed, true, 'Expected WindowsApps/npm codex CLI to be detected');
       assert.ok(codex.binaryPath);
     }

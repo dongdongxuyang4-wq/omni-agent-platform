@@ -32,7 +32,9 @@ import { ModelAdapterService, ProviderCircuitBreaker } from './models/adapters.m
 import { ModelRouter } from './models/router.mjs';
 import { McpRegistry } from './orchestration/mcp-client.mjs';
 import { MultiModelCoordinator } from './orchestration/coordinator.mjs';
+import { PLATFORM_VERSION } from './core/version.mjs';
 import { AgentBridgeService } from './orchestration/agent-bridge.mjs';
+import { AntigravityService } from './orchestration/antigravity-client.mjs';
 import { createToolRegistry } from './orchestration/tools.mjs';
 import { AgentEngine } from './orchestration/agent-engine.mjs';
 import { SwarmEngine } from './orchestration/swarm-engine.mjs';
@@ -43,7 +45,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const WEB_DIR = path.join(PROJECT_ROOT, 'web');
 
-export const PLATFORM_VERSION = '7.0.0';
+export { PLATFORM_VERSION };
 
 const STATIC_CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'";
 
@@ -206,6 +208,11 @@ export function createOmniPlatform({
   const registry = kernel.provide('registry', new ModelRegistry(db, vault));
   const analytics = kernel.provide('analytics', new AnalyticsService(db, registry));
   const agentBridge = kernel.provide('agentBridge', new AgentBridgeService({ db, kernel, trajectory }));
+  const antigravity = kernel.provide(
+    'antigravity',
+    new AntigravityService({ db, vault, logger, agentBridge })
+  );
+  agentBridge.setAntigravity(antigravity);
   const router = kernel.provide('router', new ModelRouter(registry, { circuitBreaker, agentBridge }));
   const adapters = kernel.provide(
     'adapters',
@@ -361,6 +368,14 @@ export function createOmniPlatform({
 
   if (startScheduler) scheduler.start();
 
+  // Best-effort non-blocking local Ollama tag sync so liveReady reflects actually pulled models
+  if (typeof registry.syncOllamaModels === 'function') {
+    registry.syncOllamaModels().catch(() => {});
+  }
+  if (typeof agentBridge.syncOllamaDefaultModel === 'function') {
+    agentBridge.syncOllamaDefaultModel().catch(() => {});
+  }
+
   const shutdown = ({ exitCode = null, graceMs = 2000 } = {}) => {
     if (exitCode !== null && Number.isInteger(exitCode)) {
       if (requestedExitCode === null || exitCode !== 0) {
@@ -503,6 +518,7 @@ export function createOmniPlatform({
     codeIntel,
     securityAudit,
     agentBridge,
+    antigravity,
     engine,
     swarmEngine,
     evalEngine,

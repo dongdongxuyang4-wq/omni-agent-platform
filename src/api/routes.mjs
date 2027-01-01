@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { PLATFORM_VERSION } from '../core/version.mjs';
 import { registerCustomDeclarativePlugin } from '../plugins/loader.mjs';
 import { exportPlatformConfig, importPlatformConfig } from '../core/backup.mjs';
 import { validateOutboundUrl } from '../core/webhook.mjs';
@@ -7,7 +8,6 @@ import { isPathInsideWorkspace } from '../core/sandbox.mjs';
 import { HttpError, sendJson, sendOpenAiError, readJsonBody, safeDecodeParam, openSseStream, parseBoundedInt } from './http-utils.mjs';
 import { handleV7Routes } from './routes-v7.mjs';
 
-const PLATFORM_VERSION = '7.0.0';
 const MAX_SSE_STREAMS = 100;
 const PROXY_HEADERS = [
   'x-forwarded-for',
@@ -241,6 +241,12 @@ export function resolveRequiredScope(method, pathname) {
   if (/^\/api\/v1\/bridges\/[^/]+$/.test(pathname) && m === 'PATCH') return 'admin';
   if (pathname.startsWith('/api/v1/bridges')) return 'bridge';
 
+  // Google Antigravity ConversationService API
+  if (pathname === '/api/v1/antigravity/status' && isRead) return 'chat';
+  if (pathname === '/api/v1/antigravity/config') return 'admin';
+  if (/^\/api\/v1\/antigravity\/conversations\/[^/]+$/.test(pathname) && m === 'DELETE') return 'admin';
+  if (pathname.startsWith('/api/v1/antigravity')) return 'bridge';
+
   // Privileged resources: read is chat, mutating is admin
   if (
     pathname.startsWith('/api/v1/mcp/gateway')
@@ -362,6 +368,7 @@ export function createApiHandler(services) {
     workflows,
     webhooks,
     agentBridge,
+    antigravity,
     engine,
     swarmEngine,
     evalEngine,
@@ -441,6 +448,7 @@ export function createApiHandler(services) {
         const models = registry.listModels();
         const plugins = kernel.listPlugins();
         const bridges = agentBridge ? agentBridge.detectAll() : [];
+        const agStatus = antigravity ? await antigravity.getStatus({ probe: false }) : null;
         sendJson(res, 200, {
           ok: true,
           platform: 'OmniAgent Platform',
@@ -448,6 +456,9 @@ export function createApiHandler(services) {
           hasFts5: Boolean(services.db.hasFts5),
           nodeVersion: process.version,
           pid: process.pid,
+          antigravity: agStatus
+            ? { configured: agStatus.configured, transport: agStatus.transport, lsAddress: agStatus.lsAddress, cliInstalled: agStatus.cliInstalled }
+            : { configured: false, transport: 'none', lsAddress: null, cliInstalled: false },
           counts: {
             providers: registry.listProviders().length,
             models: models.length,
@@ -1151,6 +1162,90 @@ export function createApiHandler(services) {
         return true;
       }
 
+      // --- Google Antigravity ConversationService API (/api/v1/antigravity/*) ---
+      if (pathname === '/api/v1/antigravity/status' && method === 'GET') {
+        if (!antigravity) throw new HttpError(503, 'AntigravityService is unavailable');
+        const probe = url.searchParams.get('probe') === '1' || url.searchParams.get('probe') === 'true';
+        const status = await antigravity.getStatus({ probe });
+        sendJson(res, 200, { antigravity: status });
+        return true;
+      }
+      if (pathname === '/api/v1/antigravity/config' && method === 'PATCH') {
+        if (!antigravity) throw new HttpError(503, 'AntigravityService is unavailable');
+        const body = await readJsonBody(req);
+        const status = await antigravity.configure(body);
+        sendJson(res, 200, { antigravity: status });
+        return true;
+      }
+      if (pathname === '/api/v1/antigravity/conversations' && method === 'GET') {
+        if (!antigravity) throw new HttpError(503, 'AntigravityService is unavailable');
+        const tagsRaw = url.searchParams.get('tags');
+        const tags = tagsRaw ? tagsRaw.split(',').map((s) => s.trim()).filter(Boolean) : null;
+        const result = await antigravity.listConversations({
+          pageSize: parseBoundedInt(url.searchParams.get('pageSize'), 20, 1, 100),
+          pageToken: url.searchParams.get('pageToken') || '',
+          projectId: url.searchParams.get('projectId') || null,
+          parentConversationId: url.searchParams.has('parentConversationId') ? url.searchParams.get('parentConversationId') : undefined,
+          tags,
+          includeArchived: url.searchParams.get('includeArchived') === '1' || url.searchParams.get('includeArchived') === 'true',
+        });
+        sendJson(res, 200, result);
+        return true;
+      }
+      if (pathname === '/api/v1/antigravity/conversations' && method === 'POST') {
+        if (!antigravity) throw new HttpError(503, 'AntigravityService is unavailable');
+        const body = await readJsonBody(req);
+        const result = await antigravity.createConversation({
+          title: body.title || '',
+          model: body.model || null,
+          tags: Array.isArray(body.tags) ? body.tags : null,
+          prompt: body.prompt ?? null,
+          projectId: body.projectId ?? null,
+          environmentId: body.environmentId ?? null,
+        });
+        sendJson(res, 201, result);
+        return true;
+      }
+      if (pathname === '/api/v1/antigravity/invoke' && method === 'POST') {
+        const body = await readJsonBody(req);
+        if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
+          throw new HttpError(400, 'prompt string is required');
+        }
+        const safeWorkspacePath = resolveAuthorizedWorkspace(authResult, body.workspacePath, serverWorkspace, serverWorkspace);
+        assertSandboxAllowed(authResult, body.sandboxMode || 'workspace-write');
+        const result = await agentBridge.invokeBridge({
+          bridgeId: 'antigravity',
+          prompt: body.prompt,
+          workspacePath: safeWorkspacePath,
+          sandboxMode: body.sandboxMode || 'workspace-write',
+          targetSubModel: body.model || body.targetSubModel || null,
+          caller: body.caller || 'omni-api',
+          callChain: body.callChain || null,
+          sessionId: body.sessionId || null,
+        });
+        sendJson(res, 200, result);
+        return true;
+      }
+      const agConvMatch = pathname.match(/^\/api\/v1\/antigravity\/conversations\/([^/]+)$/);
+      if (agConvMatch) {
+        if (!antigravity) throw new HttpError(503, 'AntigravityService is unavailable');
+        const convId = safeDecodeParam(agConvMatch[1]);
+        if (method === 'GET') {
+          sendJson(res, 200, await antigravity.getConversation(convId));
+          return true;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const annotations = body.annotations && typeof body.annotations === 'object' ? body.annotations : body;
+          sendJson(res, 200, await antigravity.updateConversation(convId, annotations));
+          return true;
+        }
+        if (method === 'DELETE') {
+          sendJson(res, 200, await antigravity.deleteConversation(convId));
+          return true;
+        }
+      }
+
       // --- OpenAI-compatible Gateway (/v1/models, /v1/models/:model, /v1/chat/completions) ---
       if (pathname === '/v1/models' && method === 'GET') {
         const apiModels = registry.listModels({ enabledOnly: true }).map((m) => ({
@@ -1460,14 +1555,18 @@ export function createApiHandler(services) {
                 },
                 {
                   name: 'omni_call_model',
-                  description: 'Directly invoke any registered API or bridge model via OmniAgent Hub.',
+                  description: 'Directly invoke any registered API model, local Ollama model, or bridge model via OmniAgent Hub.',
                   inputSchema: {
                     type: 'object',
                     properties: {
-                      modelId: { type: 'string' },
+                      modelId: { type: 'string', description: 'Model ID (alias: model).' },
+                      model: { type: 'string', description: 'Optional alias for modelId.' },
                       prompt: { type: 'string' },
+                      systemPrompt: { type: 'string' },
+                      temperature: { type: 'number' },
+                      maxTokens: { type: 'integer' },
                     },
-                    required: ['modelId', 'prompt'],
+                    required: ['prompt'],
                   },
                 },
                 {
@@ -1531,6 +1630,18 @@ export function createApiHandler(services) {
                   },
                 },
                 {
+                  name: 'omni_rag_index',
+                  description: 'Index the configured server workspace directory into OmniAgent hybrid FTS5 + CJK Knowledge Base.',
+                  inputSchema: {
+                    type: 'object',
+                    properties: {
+                      workspacePath: { type: 'string', description: 'Optional path inside server workspace.' },
+                      collection: { type: 'string', description: 'Collection name (defaults to workspace).' },
+                      maxFiles: { type: 'integer' },
+                    },
+                  },
+                },
+                {
                   name: 'omni_rag_search',
                   description: 'Search OmniAgent hybrid FTS5 + CJK Knowledge Base for indexed documentation or codebase snippets.',
                   inputSchema: {
@@ -1557,12 +1668,56 @@ export function createApiHandler(services) {
                 },
                 {
                   name: 'omni_security_audit',
-                  description: 'Run OmniAgent live security posture audit and workspace secret scanner.',
+                  description: 'Run OmniAgent live security posture audit and workspace secret scanner (requires admin scope).',
                   inputSchema: {
                     type: 'object',
                     properties: {
                       includeTests: { type: 'boolean' },
                     },
+                  },
+                },
+                {
+                  name: 'omni_antigravity_status',
+                  description: 'Check Google Antigravity ConversationService (Connect HTTP+JSON) and agy CLI status.',
+                  inputSchema: {
+                    type: 'object',
+                    properties: {
+                      probe: { type: 'boolean', description: 'Perform a live read-only ListConversations health probe.' },
+                    },
+                  },
+                },
+                {
+                  name: 'omni_antigravity_conversations',
+                  description: 'Manage local Google Antigravity conversations (list, get, create, update, delete) via documented ConversationService.',
+                  inputSchema: {
+                    type: 'object',
+                    properties: {
+                      action: { type: 'string', enum: ['list', 'get', 'create', 'update', 'delete'] },
+                      conversationId: { type: 'string' },
+                      title: { type: 'string' },
+                      model: { type: 'string' },
+                      prompt: { type: 'string' },
+                      tags: { type: 'array', items: { type: 'string' } },
+                      annotations: { type: 'object' },
+                      pageSize: { type: 'integer' },
+                      includeArchived: { type: 'boolean' },
+                    },
+                    required: ['action'],
+                  },
+                },
+                {
+                  name: 'omni_antigravity_send',
+                  description: 'Submit a task prompt to Google Antigravity via ConversationService (or agy CLI fallback) with anti-loop safety.',
+                  inputSchema: {
+                    type: 'object',
+                    properties: {
+                      prompt: { type: 'string' },
+                      title: { type: 'string' },
+                      model: { type: 'string' },
+                      caller: { type: 'string' },
+                      callChain: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['prompt'],
                   },
                 },
               ],
@@ -1605,15 +1760,18 @@ export function createApiHandler(services) {
           }
 
           if (toolName === 'omni_call_model') {
-            if (!args.modelId || typeof args.modelId !== 'string' || typeof args.prompt !== 'string') {
+            const effectiveModelId = typeof args.modelId === 'string' && args.modelId.trim()
+              ? args.modelId.trim()
+              : (typeof args.model === 'string' && args.model.trim() ? args.model.trim() : '');
+            if (!effectiveModelId || typeof args.prompt !== 'string') {
               sendJson(res, 200, {
                 jsonrpc: '2.0',
                 id: rpcId,
-                error: { code: -32602, message: 'Invalid params: modelId and prompt strings are required' },
+                error: { code: -32602, message: 'Invalid params: modelId (or model) and prompt strings are required' },
               });
               return true;
             }
-            if (isBridgeModelId(args.modelId) && !hasScope(authResult, 'bridge')) {
+            if (isBridgeModelId(effectiveModelId) && !hasScope(authResult, 'bridge')) {
               sendJson(res, 200, {
                 jsonrpc: '2.0',
                 id: rpcId,
@@ -1626,11 +1784,25 @@ export function createApiHandler(services) {
           try {
             let output;
             if (toolName === 'omni_invoke_bridge') {
-              output = await agentBridge.invokeBridge(args);
+              assertSandboxAllowed(authResult, args.sandboxMode || 'workspace-write');
+              const safeBridgeWs = resolveAuthorizedWorkspace(authResult, args.workspacePath, serverWorkspace, serverWorkspace);
+              output = await agentBridge.invokeBridge({
+                bridgeId: args.bridgeId,
+                prompt: args.prompt,
+                targetSubModel: args.targetSubModel || null,
+                caller: args.caller || 'omni-mcp-gateway',
+                callChain: Array.isArray(args.callChain) ? args.callChain : null,
+                sandboxMode: args.sandboxMode || 'workspace-write',
+                workspacePath: safeBridgeWs,
+              });
             } else if (toolName === 'omni_call_model') {
+              const effectiveModelId = (typeof args.modelId === 'string' && args.modelId.trim() ? args.modelId : args.model).trim();
               output = await adapters.invoke({
-                modelId: args.modelId,
+                modelId: effectiveModelId,
+                systemPrompt: typeof args.systemPrompt === 'string' ? args.systemPrompt : '',
                 messages: [{ role: 'user', content: args.prompt }],
+                temperature: Number.isFinite(Number(args.temperature)) ? Number(args.temperature) : 0.2,
+                maxTokens: parseBoundedInt(args.maxTokens, 2048, 1, 128000),
                 rules: configImporter.listRules(),
               });
             } else if (toolName === 'omni_list_models') {
@@ -1677,6 +1849,10 @@ export function createApiHandler(services) {
                 sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32003, message: 'Insufficient scope: omni_memory_save requires "orchestrate"' } });
                 return true;
               }
+              if (typeof args.title !== 'string' || !args.title.trim() || typeof args.content !== 'string' || !args.content.trim()) {
+                sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32602, message: 'Invalid params: non-empty title and content strings are required' } });
+                return true;
+              }
               if (!services.memory) throw new Error('MemoryService is unavailable');
               output = services.memory.remember({
                 title: args.title,
@@ -1692,6 +1868,18 @@ export function createApiHandler(services) {
                 scope: args.scope ?? null,
                 topK: args.topK ?? 6,
                 includePinned: true,
+              });
+            } else if (toolName === 'omni_rag_index') {
+              if (!hasScope(authResult, 'orchestrate')) {
+                sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32003, message: 'Insufficient scope: omni_rag_index requires "orchestrate"' } });
+                return true;
+              }
+              if (!services.knowledge) throw new Error('KnowledgeBase is unavailable');
+              const safeRagWs = resolveAuthorizedWorkspace(authResult, args.workspacePath, serverWorkspace, serverWorkspace);
+              output = services.knowledge.indexWorkspace({
+                workspacePath: safeRagWs,
+                collection: args.collection || 'workspace',
+                maxFiles: parseBoundedInt(args.maxFiles, 200, 1, 500),
               });
             } else if (toolName === 'omni_rag_search') {
               if (!services.knowledge) throw new Error('KnowledgeBase is unavailable');
@@ -1711,10 +1899,68 @@ export function createApiHandler(services) {
                 else output = { stats: scan.stats, hotspots: scan.hotspots?.slice(0, 10), cycles: scan.cycles };
               }
             } else if (toolName === 'omni_security_audit') {
+              if (!hasScope(authResult, 'admin')) {
+                sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32003, message: 'Insufficient scope: omni_security_audit requires "admin"' } });
+                return true;
+              }
               if (!services.securityAudit) throw new Error('SecurityAuditService is unavailable');
               output = services.securityAudit.runFullAudit({
                 workspacePath: serverWorkspace,
                 includeTests: Boolean(args.includeTests),
+              });
+            } else if (toolName === 'omni_antigravity_status') {
+              if (!antigravity) throw new Error('AntigravityService is unavailable');
+              output = await antigravity.getStatus({ probe: Boolean(args.probe) });
+            } else if (toolName === 'omni_antigravity_conversations') {
+              if (!hasScope(authResult, 'bridge')) {
+                sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32003, message: 'Insufficient scope: omni_antigravity_conversations requires "bridge"' } });
+                return true;
+              }
+              if (!antigravity) throw new Error('AntigravityService is unavailable');
+              const action = String(args.action || 'list').toLowerCase();
+              if (action === 'list') {
+                output = await antigravity.listConversations({
+                  pageSize: args.pageSize || 20,
+                  tags: Array.isArray(args.tags) ? args.tags : null,
+                  includeArchived: Boolean(args.includeArchived),
+                });
+              } else if (action === 'get') {
+                output = await antigravity.getConversation(args.conversationId);
+              } else if (action === 'create') {
+                output = await antigravity.createConversation({
+                  title: args.title || '',
+                  model: args.model || null,
+                  tags: Array.isArray(args.tags) ? args.tags : null,
+                  prompt: args.prompt ?? null,
+                });
+              } else if (action === 'update') {
+                output = await antigravity.updateConversation(args.conversationId, args.annotations || {});
+              } else if (action === 'delete') {
+                if (!hasScope(authResult, 'admin')) {
+                  sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32003, message: 'Insufficient scope: deleting Antigravity conversations requires "admin"' } });
+                  return true;
+                }
+                output = await antigravity.deleteConversation(args.conversationId);
+              } else {
+                sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32602, message: `Invalid action: ${action}` } });
+                return true;
+              }
+            } else if (toolName === 'omni_antigravity_send') {
+              if (!hasScope(authResult, 'bridge')) {
+                sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32003, message: 'Insufficient scope: omni_antigravity_send requires "bridge"' } });
+                return true;
+              }
+              if (typeof args.prompt !== 'string' || !args.prompt.trim()) {
+                sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, error: { code: -32602, message: 'Invalid params: prompt string is required' } });
+                return true;
+              }
+              output = await agentBridge.invokeBridge({
+                bridgeId: 'antigravity',
+                prompt: args.prompt,
+                targetSubModel: args.model || null,
+                caller: args.caller || 'omni-mcp-gateway',
+                callChain: Array.isArray(args.callChain) ? args.callChain : null,
+                workspacePath: serverWorkspace,
               });
             } else {
               sendJson(res, 200, {
@@ -1730,6 +1976,14 @@ export function createApiHandler(services) {
               result: { content: [{ type: 'text', text: JSON.stringify(output, null, 2) }] },
             });
           } catch (toolErr) {
+            if (toolErr instanceof HttpError && toolErr.status === 403) {
+              sendJson(res, 200, {
+                jsonrpc: '2.0',
+                id: rpcId,
+                error: { code: -32003, message: toolErr.message },
+              });
+              return true;
+            }
             sendJson(res, 200, {
               jsonrpc: '2.0',
               id: rpcId,
@@ -1803,6 +2057,10 @@ export function createApiHandler(services) {
       }
 
       if (pathname === '/api/v1/models' && method === 'GET') {
+        if (url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true') {
+          await registry.syncOllamaModels?.({ force: true });
+          await agentBridge?.syncOllamaDefaultModel?.();
+        }
         const includeBridges = url.searchParams.get('includeBridges') !== 'false';
         const models = registry.listModels();
         if (includeBridges && agentBridge) {
@@ -1886,6 +2144,7 @@ export function createApiHandler(services) {
         const existing = db.raw.prepare('SELECT id, workspace_path FROM sessions WHERE id = ?').get(id);
         if (!existing) throw new HttpError(404, 'Session not found');
         assertSandboxAllowed(authResult, body.sandboxMode);
+        assertBridgeModelsAuthorized(authResult, [body.rootModelId]);
         const hasWorkspaceUpdate = body.workspacePath !== undefined && body.workspacePath !== null && body.workspacePath !== '';
         const nextWorkspacePath = hasWorkspaceUpdate
           ? resolveAuthorizedWorkspace(authResult, body.workspacePath, serverWorkspace)
@@ -2214,6 +2473,7 @@ export function createApiHandler(services) {
       const handoffMatch = pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/handoff$/);
       if (handoffMatch && method === 'POST') {
         const body = await readJsonBody(req);
+        assertBridgeModelsAuthorized(authResult, [body.toModelId, body.modelId]);
         sendJson(res, 200, await coordinator.handoff({ sessionId: safeDecodeParam(handoffMatch[1]), ...body }));
         return true;
       }

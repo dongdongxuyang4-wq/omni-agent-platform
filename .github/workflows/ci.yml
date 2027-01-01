@@ -71,3 +71,5 @@ jobs:
           node bin/omni.mjs --help
           node bin/omni.mjs --version
           node bin/omni.mjs models
+          node bin/omni.mjs mcp tools
+          node bin/omni.mjs antigravity status

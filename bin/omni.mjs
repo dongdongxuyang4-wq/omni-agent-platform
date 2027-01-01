@@ -22,7 +22,11 @@
  *   node bin/omni.mjs traces metrics --hours=24
  *   node bin/omni.mjs serve --port 3880
  */
-const CLI_VERSION = '7.0.0';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PLATFORM_VERSION } from '../src/core/version.mjs';
+
+const CLI_VERSION = PLATFORM_VERSION;
 const BOOLEAN_FLAGS = new Set([
   'no-checkpoint',
   'plan-first',
@@ -30,6 +34,11 @@ const BOOLEAN_FLAGS = new Set([
   'version',
   'react',
   'pin',
+  'unpin',
+  'archive',
+  'unarchive',
+  'probe',
+  'include-archived',
   'markdown',
   'json',
   'include-tests',
@@ -45,6 +54,8 @@ const KNOWN_COMMANDS = new Set([
   'security',
   'diff',
   'bridges',
+  'antigravity',
+  'mcp',
   'rag',
   'memory',
   'prompts',
@@ -59,6 +70,15 @@ function printHelp() {
 Commands:
   models                                 List all registered models & live/sim status
   bridges                                List detected subscription CLI bridges
+  antigravity <subcmd>                   Google Antigravity ConversationService interface
+      status [--probe]
+      list [--pageSize=20] [--include-archived]
+      get <conversationId>
+      create [--title="..."] [--model=flash] [--prompt="..."]
+      update <conversationId> [--title="..."] [--pin|--unpin] [--archive|--unarchive]
+      delete <conversationId>
+      send [--title="..."] [--model=flash] "<prompt>"
+  mcp <stdio|tools>                      Launch stdio MCP server or inspect available tools
   doctor                                 Run platform health & security diagnostics
   security [options]                     Run live security posture audit & secret scan
       [--json] [--include-tests] [--markdown] [--root <dir>]
@@ -240,8 +260,15 @@ async function runCodeIntel(rest, flags) {
   const { CodeIntelService } = await import('../src/core/code-intel.mjs');
   const sub = rest[0];
   const codeIntel = new CodeIntelService();
+  const assertDir = (d) => {
+    const resolved = path.resolve(d || process.cwd());
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`Directory does not exist: ${resolved}`);
+    }
+    return resolved;
+  };
   if (sub === 'scan') {
-    const dir = rest[1] || process.cwd();
+    const dir = assertDir(rest[1] || process.cwd());
     const result = codeIntel.scan({ workspacePath: dir });
     if (flags.markdown) {
       console.log(codeIntel.toMarkdownReport(result));
@@ -257,7 +284,7 @@ async function runCodeIntel(rest, flags) {
     return;
   }
   if (sub === 'hotspots') {
-    const dir = rest[1] || process.cwd();
+    const dir = assertDir(rest[1] || process.cwd());
     const result = codeIntel.scan({ workspacePath: dir });
     if (!result.hotspots.length) {
       console.log('No hotspots detected.');
@@ -274,7 +301,7 @@ async function runCodeIntel(rest, flags) {
     return;
   }
   if (sub === 'cycles') {
-    const dir = rest[1] || process.cwd();
+    const dir = assertDir(rest[1] || process.cwd());
     const result = codeIntel.scan({ workspacePath: dir });
     console.log(JSON.stringify({
       workspacePath: result.workspacePath,
@@ -286,7 +313,7 @@ async function runCodeIntel(rest, flags) {
   if (sub === 'symbols') {
     const query = rest[1];
     if (!query) throw new Error('Usage: omni code-intel symbols "<query>" [dir]');
-    const dir = rest[2] || process.cwd();
+    const dir = assertDir(rest[2] || process.cwd());
     const matches = codeIntel.searchSymbols(query, { workspacePath: dir });
     if (!matches.length) {
       console.log(`No symbols matching "${query}".`);
@@ -298,10 +325,13 @@ async function runCodeIntel(rest, flags) {
   throw new Error('Usage: omni code-intel <scan|hotspots|cycles|symbols> [arg]');
 }
 
-function parsePositiveInt(raw, fallback) {
+function parsePositiveInt(raw, fallback, flagName = null) {
   if (raw === undefined || raw === null || raw === true || raw === '') return fallback;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
+  if (!Number.isFinite(n) || n <= 0) {
+    if (flagName) throw new Error(`Invalid value for --${flagName}: "${raw}" (expected positive integer)`);
+    return fallback;
+  }
   return Math.floor(n);
 }
 
@@ -314,6 +344,21 @@ async function main() {
   if (command === 'code-intel') {
     await runCodeIntel(rest, flags);
     return;
+  }
+
+  if (command === 'mcp') {
+    const sub = rest[0] || 'tools';
+    if (sub === 'stdio') {
+      await import('./omni-mcp.mjs');
+      return;
+    }
+    if (sub === 'tools') {
+      const mcpBinSrc = fs.readFileSync(new URL('./omni-mcp.mjs', import.meta.url), 'utf8');
+      const names = [...new Set([...mcpBinSrc.matchAll(/name:\s*'(omni_[a-z_]+)'/g)].map((m) => m[1]))];
+      console.log(JSON.stringify({ server: 'omniagent-mcp', version: CLI_VERSION, count: names.length, tools: names }, null, 2));
+      return;
+    }
+    throw new Error('Usage: omni mcp <stdio|tools>');
   }
 
   const { createOmniPlatform } = await import('../src/server.mjs');
@@ -380,11 +425,76 @@ async function main() {
           id: b.id,
           modelId: b.modelId,
           binary: b.binary,
+          mode: b.mode,
           installed: b.installed ? 'YES' : 'no',
           enabled: b.enabled ? 'YES' : 'no',
         }))
       );
       return;
+    }
+
+    if (command === 'antigravity') {
+      const sub = rest[0] || 'status';
+      if (sub === 'status') {
+        const status = await services.antigravity.getStatus({ probe: Boolean(flags.probe) });
+        console.log(JSON.stringify(status, null, 2));
+        return;
+      }
+      if (sub === 'list') {
+        const pageSize = parsePositiveInt(flags.pageSize ?? flags.pagesize, 20, 'pageSize');
+        const res = await services.antigravity.listConversations({
+          pageSize,
+          includeArchived: Boolean(flags['include-archived']),
+        });
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      if (sub === 'get') {
+        const convId = rest[1];
+        if (!convId) throw new Error('Usage: omni antigravity get <conversationId>');
+        console.log(JSON.stringify(await services.antigravity.getConversation(convId), null, 2));
+        return;
+      }
+      if (sub === 'create') {
+        const res = await services.antigravity.createConversation({
+          title: typeof flags.title === 'string' ? flags.title : '',
+          model: typeof flags.model === 'string' ? flags.model : null,
+          prompt: typeof flags.prompt === 'string' ? flags.prompt : null,
+        });
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      if (sub === 'update') {
+        const convId = rest[1];
+        if (!convId) throw new Error('Usage: omni antigravity update <conversationId> [--title="..."] [--pin|--unpin] [--archive|--unarchive]');
+        const annotations = {};
+        if (typeof flags.title === 'string') annotations.title = flags.title;
+        if (flags.pin) annotations.pinned = true;
+        if (flags.unpin) annotations.pinned = false;
+        if (flags.archive) annotations.archived = true;
+        if (flags.unarchive) annotations.archived = false;
+        console.log(JSON.stringify(await services.antigravity.updateConversation(convId, annotations), null, 2));
+        return;
+      }
+      if (sub === 'delete') {
+        const convId = rest[1];
+        if (!convId) throw new Error('Usage: omni antigravity delete <conversationId>');
+        console.log(JSON.stringify(await services.antigravity.deleteConversation(convId), null, 2));
+        return;
+      }
+      if (sub === 'send') {
+        const prompt = rest.slice(1).join(' ').trim();
+        if (!prompt) throw new Error('Usage: omni antigravity send [--title="..."] [--model=flash] "<prompt>"');
+        const res = await services.agentBridge.invokeBridge({
+          bridgeId: 'antigravity',
+          prompt,
+          targetSubModel: typeof flags.model === 'string' ? flags.model : null,
+          caller: 'omni-cli',
+        });
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      throw new Error('Usage: omni antigravity <status|list|get|create|update|delete|send> [args]');
     }
 
     if (command === 'doctor') {
@@ -732,12 +842,12 @@ async function main() {
         return;
       }
       if (sub === 'metrics') {
-        const windowHours = parsePositiveInt(flags.hours, 24);
+        const windowHours = parsePositiveInt(flags.hours, 24, 'hours');
         console.log(JSON.stringify(obs.getMetrics({ windowHours }), null, 2));
         return;
       }
       if (sub === 'anomalies') {
-        const windowHours = parsePositiveInt(flags.hours, 24);
+        const windowHours = parsePositiveInt(flags.hours, 24, 'hours');
         console.log(JSON.stringify(obs.detectAnomalies({ windowHours }), null, 2));
         return;
       }

@@ -210,6 +210,85 @@ export class ConfigImporter {
   }
 }
 
+function parseTomlValue(rawVal) {
+  const val = rawVal.trim();
+  if (val.startsWith('[') && val.endsWith(']')) {
+    const inner = val.slice(1, -1).trim();
+    if (!inner) return [];
+    const items = [];
+    let current = '';
+    let quote = null;
+    let escaped = false;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (escaped) {
+        current += ch;
+        escaped = false;
+        continue;
+      }
+      if (quote === '"' && ch === '\\') {
+        current += ch;
+        escaped = true;
+        continue;
+      }
+      if (quote) {
+        current += ch;
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === ',') {
+        const piece = current.trim();
+        if (piece) items.push(parseTomlValue(piece));
+        current = '';
+        continue;
+      }
+      current += ch;
+    }
+    const tail = current.trim();
+    if (tail) items.push(parseTomlValue(tail));
+    return items;
+  }
+  if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+    return val
+      .slice(1, -1)
+      .replace(/\\(["\\ntr])/g, (_, esc) => {
+        if (esc === 'n') return '\n';
+        if (esc === 't') return '\t';
+        if (esc === 'r') return '\r';
+        return esc;
+      });
+  }
+  if (val.startsWith("'") && val.endsWith("'") && val.length >= 2) {
+    return val.slice(1, -1);
+  }
+  if (val === 'true') return true;
+  if (val === 'false') return false;
+  if (val !== '' && !Number.isNaN(Number(val))) return Number(val);
+  return val;
+}
+
+function stripTomlInlineComment(rawVal) {
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < rawVal.length; i++) {
+    const ch = rawVal[i];
+    if (escaped) { escaped = false; continue; }
+    if (quote === '"' && ch === '\\') { escaped = true; continue; }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '#') return rawVal.slice(0, i).trim();
+  }
+  return rawVal.trim();
+}
+
 function parseSimpleToml(raw) {
   const result = Object.create(null);
   let section = null;
@@ -234,12 +313,7 @@ function parseSimpleToml(raw) {
       if (FORBIDDEN_TOML_KEYS.has(key) || key.split('.').some((p) => FORBIDDEN_TOML_KEYS.has(p))) {
         continue;
       }
-      let val = kv[2].trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
-      } else if (val === 'true') val = true;
-      else if (val === 'false') val = false;
-      else if (val !== '' && !Number.isNaN(Number(val))) val = Number(val);
+      const val = parseTomlValue(stripTomlInlineComment(kv[2]));
       if (section) result[section][key] = val;
       else result[key] = val;
     }

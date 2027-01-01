@@ -775,6 +775,39 @@
           <pre id="br-output" class="code-box" style="margin-top:10px;">调用链与返回结果将显示在这里...</pre>
         </div>
 
+        <div class="glass-card" id="antigravity-panel">
+          <div class="card-header">
+            <h3>Google Antigravity 接口控制台 (ConversationService)</h3>
+            <div class="row-actions">
+              <span id="ag-status-badge" class="badge warn">检测中...</span>
+              <button id="btn-ag-config" class="btn btn-soft btn-xs">⚙ 配置连接</button>
+              <button id="btn-ag-refresh" class="btn btn-soft btn-xs">↻ 探测连接</button>
+            </div>
+          </div>
+          <p class="hint">直连文档化的 <code>product.v1.ConversationService</code>（<code>ANTIGRAVITY_LS_ADDRESS</code> + <code>ANTIGRAVITY_CSRF_TOKEN</code>，Token 加密存储且永不回显），或通过 <code>agy</code> CLI 调用。</p>
+          <div id="ag-meta-row" class="list-row-sub mono" style="margin-bottom:10px;">正在读取 Antigravity 状态...</div>
+          <div class="form-grid three">
+            <div class="field">
+              <label>会话标题 (可选)</label>
+              <input id="ag-title" class="input" placeholder="如 OmniAgent 协助审查" />
+            </div>
+            <div class="field">
+              <label>模型档位</label>
+              <select id="ag-model" class="input">
+                <option value="flash">flash (默认快速)</option>
+                <option value="pro">pro (深度推理)</option>
+                <option value="flash_lite">flash_lite (轻量)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>操作</label>
+              <button id="btn-ag-send" class="btn btn-glow btn-sm" style="width:100%;">✦ 创建并提交会话</button>
+            </div>
+          </div>
+          <textarea id="ag-prompt" class="input" rows="2" placeholder="输入要发送给本机 Antigravity 的任务指令..."></textarea>
+          <div id="ag-convs-list" class="list-stack" style="margin-top:10px;"></div>
+        </div>
+
         <div class="glass-card">
           <div class="card-header">
             <h3>反向接入配置（让五大平台反过来调用 OmniAgent）</h3>

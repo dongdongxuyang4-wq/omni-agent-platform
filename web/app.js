@@ -895,11 +895,116 @@ async function loadBridges() {
   state.bridges = brRes.bridges || [];
   renderBridgesGrid(state.bridges);
   renderReverseConfigs(cfgRes.configs || {});
+  await loadAntigravityPanel(false);
 }
+
+async function loadAntigravityPanel(probe = false) {
+  const badge = document.getElementById('ag-status-badge');
+  const metaRow = document.getElementById('ag-meta-row');
+  const listEl = document.getElementById('ag-convs-list');
+  if (!badge || !metaRow || !listEl) return;
+  try {
+    const statusRes = await api(`/api/v1/antigravity/status${probe ? '?probe=1' : ''}`);
+    const ag = statusRes.antigravity || {};
+    if (ag.configured) {
+      badge.className = 'badge ok';
+      badge.textContent = ag.cliInstalled ? 'CLI + Connect HTTP' : 'Connect HTTP 已就绪';
+      metaRow.textContent = `LS: ${ag.lsAddress || '-'} | 模型: ${ag.defaultModel || 'flash'} | Token: ${ag.hasCsrfToken ? `已配置 (${ag.csrfSource})` : '缺失'}${ag.probe ? ` | 探测: ${ag.probe.ok ? `OK (${ag.probe.latencyMs}ms)` : '失败'}` : ''}`;
+      try {
+        const convRes = await api('/api/v1/antigravity/conversations?pageSize=8');
+        const convs = convRes.conversations || [];
+        listEl.innerHTML = convs.length
+          ? convs.map((c) => {
+              const title = c.annotations?.title || c.state?.summary || c.id || '未命名会话';
+              const runState = c.state?.runState || 'RUN_STATE_IDLE';
+              return `<div class="list-row"><div class="list-row-title">${esc(title)}</div><div class="list-row-sub mono">${esc(c.id || '')} · ${esc(runState)}</div></div>`;
+            }).join('')
+          : '<div class="list-row-sub">暂无活跃 Antigravity 会话。</div>';
+      } catch (err) {
+        listEl.innerHTML = `<div class="list-row-sub">会话列表拉取失败: ${esc(err.message)}</div>`;
+      }
+    } else if (ag.cliInstalled) {
+      badge.className = 'badge ok';
+      badge.textContent = 'agy CLI 已就绪';
+      metaRow.textContent = `CLI: ${ag.cliPath || 'agy'} | Connect HTTP 未配置`;
+      listEl.innerHTML = '<div class="list-row-sub">设置 ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN 可启用 ConversationService 会话列表管理。</div>';
+    } else {
+      badge.className = 'badge warn';
+      badge.textContent = '未配置';
+      metaRow.textContent = ag.addressError ? `配置错误: ${ag.addressError}` : '未检测到 ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN 或 agy CLI';
+      listEl.innerHTML = '<div class="list-row-sub">启动 Antigravity 或在环境变量/配置中填入 LS 地址与 CSRF Token 后点击「探测连接」。</div>';
+    }
+  } catch (err) {
+    badge.className = 'badge warn';
+    badge.textContent = '不可用';
+    metaRow.textContent = err.message;
+    listEl.innerHTML = '';
+  }
+}
+
+document.getElementById('btn-ag-config')?.addEventListener('click', () => configureAntigravity());
+document.getElementById('btn-ag-refresh')?.addEventListener('click', () => loadAntigravityPanel(true).catch((err) => showToast(err.message, true)));
+
+function configureAntigravity() {
+  openModal({
+    title: '配置 Google Antigravity (ConversationService)',
+    bodyHtml: `
+      <div class="field"><label>LS 地址 (host:port，默认仅允许本机回环)</label><input id="m-ag-addr" class="input" placeholder="如 127.0.0.1:59823" /></div>
+      <div class="field"><label>CSRF Token (AES-256-GCM 加密入库，永不回显)</label><input id="m-ag-csrf" class="input" type="password" placeholder="留空则保持原值或使用环境变量" /></div>
+      <div class="field"><label>默认 Project ID (可选)</label><input id="m-ag-proj" class="input" placeholder="可选" /></div>
+      <div class="field"><label>默认模型档位</label><select id="m-ag-model" class="input"><option value="flash">flash</option><option value="pro">pro</option><option value="flash_lite">flash_lite</option></select></div>`,
+    buttons: [
+      { label: '取消', onClick: (c) => c() },
+      {
+        label: '保存配置', className: 'btn-glow',
+        onClick: async (c) => {
+          const payload = {
+            defaultModel: document.getElementById('m-ag-model').value || 'flash',
+          };
+          const addr = document.getElementById('m-ag-addr').value.trim();
+          const csrf = document.getElementById('m-ag-csrf').value.trim();
+          const proj = document.getElementById('m-ag-proj').value.trim();
+          if (addr) payload.lsAddress = addr;
+          if (csrf) payload.csrfToken = csrf;
+          if (proj) payload.projectId = proj;
+          await api('/api/v1/antigravity/config', { method: 'PATCH', body: payload });
+          c();
+          showToast('Antigravity 配置已加密保存');
+          await loadBridges();
+        },
+      },
+    ],
+  });
+}
+document.getElementById('btn-ag-send')?.addEventListener('click', async () => {
+  const prompt = document.getElementById('ag-prompt')?.value.trim() || '';
+  if (!prompt) return showToast('请输入任务指令', true);
+  const title = document.getElementById('ag-title')?.value.trim() || '';
+  const model = document.getElementById('ag-model')?.value || 'flash';
+  try {
+    const res = await api('/api/v1/antigravity/conversations', {
+      method: 'POST',
+      body: { title, model, prompt, tags: ['omniagent'] },
+    });
+    showToast(`已提交 Antigravity 会话: ${res.conversation?.id || 'OK'}`);
+    const input = document.getElementById('ag-prompt');
+    if (input) input.value = '';
+    await loadAntigravityPanel(false);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
 
 function renderBridgesGrid(list) {
   document.getElementById('bridges-grid').innerHTML = list.map((b) => {
     const ch = getChanForModel(b.modelId);
+    const badgeLabel = b.mode === 'cli+connect-ready'
+      ? 'CLI + Connect'
+      : b.mode === 'connect-http-ready'
+        ? 'Connect HTTP'
+        : b.installed
+          ? 'CLI 已就绪'
+          : '演练模式';
     return `
     <div class="sub-card">
       <div class="run-node-head">
@@ -907,10 +1012,10 @@ function renderBridgesGrid(list) {
           <img src="${esc(getAvatar(ch))}" class="mini-av" style="border-color:${esc(ch.color)}" alt="${esc(ch.name)}" />
           <strong>${esc(b.name)}</strong>
         </div>
-        <span class="badge ${b.installed ? 'ok' : 'warn'}">${b.installed ? 'CLI 已就绪' : '演练模式'}</span>
+        <span class="badge ${b.installed ? 'ok' : 'warn'}">${esc(badgeLabel)}</span>
       </div>
       <div class="list-row-sub">${esc(b.description)}</div>
-      <div class="list-row-sub mono">${b.binaryPath ? esc(b.binaryPath) : `命令: ${esc(b.binary)} (未检测到)`}</div>
+      <div class="list-row-sub mono">${b.binaryPath ? esc(b.binaryPath) : (b.connectReady ? 'transport: product.v1.ConversationService' : `命令: ${esc(b.binary)} (未检测到)`)}</div>
       <div class="row-actions">
         <button type="button" class="btn btn-soft btn-xs" data-action="config-bridge" data-id="${esc(b.id)}">指定路径/端点</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="toggle-bridge" data-id="${esc(b.id)}" data-enabled="${!b.enabled}">${b.enabled ? '停用' : '启用'}</button>

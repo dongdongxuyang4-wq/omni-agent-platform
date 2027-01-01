@@ -23,21 +23,28 @@ import path from 'node:path';
 export const BRIDGE_DEFS = [
   {
     id: 'antigravity',
-    name: 'Google Antigravity (agy)',
+    name: 'Google Antigravity (agy / ConversationService)',
     modelId: 'bridge/antigravity-agy',
+    aliases: ['antigravity', 'agy', 'gemini-agy'],
     binary: 'agy',
     buildArgs: (prompt) => ['--prompt', prompt],
-    description: '调用本机已登录的 Antigravity 订阅制 Gemini 能力',
+    description: '调用本机 Antigravity ConversationService (Connect HTTP+JSON) 或 agy CLI 订阅制能力',
   },
   {
     id: 'codex',
     name: 'OpenAI Codex CLI (codex)',
     modelId: 'bridge/codex-cli',
+    aliases: ['codex', 'codex-cli'],
     binary: 'codex',
     buildArgs: (prompt, opts) => [
       'exec',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--color', 'never',
       '--sandbox',
       opts.sandboxMode === 'read-only' ? 'read-only' : opts.sandboxMode === 'full-access' ? 'danger-full-access' : 'workspace-write',
+      ...(opts.workspacePath ? ['-C', path.resolve(opts.workspacePath)] : []),
+      ...(opts.targetSubModel ? ['-m', opts.targetSubModel] : []),
       '--',
       prompt,
     ],
@@ -47,14 +54,21 @@ export const BRIDGE_DEFS = [
     id: 'claude',
     name: 'Claude Code (claude)',
     modelId: 'bridge/claude-code',
+    aliases: ['claude', 'claude-code'],
     binary: 'claude',
-    buildArgs: (prompt) => ['-p', prompt],
+    buildArgs: (prompt, opts) => [
+      '-p',
+      '--output-format', 'text',
+      ...(opts.targetSubModel ? ['--model', opts.targetSubModel] : []),
+      prompt,
+    ],
     description: '复用 Claude 订阅登录，执行深度架构推理与重构',
   },
   {
     id: 'deepseek-harness',
     name: 'DeepSeek Harness (dsh)',
     modelId: 'bridge/dsh-harness',
+    aliases: ['deepseek-harness', 'dsh', 'dsh-harness'],
     binary: 'dsh',
     buildArgs: (prompt, opts) => [
       'run',
@@ -69,6 +83,7 @@ export const BRIDGE_DEFS = [
     id: 'grok-build',
     name: 'Grok Build (grok)',
     modelId: 'bridge/grok-build',
+    aliases: ['grok-build', 'grok'],
     binary: 'grok',
     buildArgs: (prompt) => ['-p', prompt],
     description: '复用 SuperGrok 订阅登录，执行低延迟规划与审查',
@@ -77,6 +92,7 @@ export const BRIDGE_DEFS = [
     id: 'gemini-cli',
     name: 'Gemini CLI (gemini)',
     modelId: 'bridge/gemini-cli',
+    aliases: ['gemini-cli', 'gemini'],
     binary: 'gemini',
     buildArgs: (prompt) => ['-p', prompt],
     description: '复用 Gemini CLI 账号，处理超长上下文分析',
@@ -85,12 +101,36 @@ export const BRIDGE_DEFS = [
     id: 'ollama',
     name: 'Ollama Local (ollama)',
     modelId: 'bridge/ollama-local',
+    aliases: ['ollama', 'ollama-local'],
     binary: 'ollama',
-    buildArgs: (prompt, opts) => ['run', opts.targetSubModel || 'qwen3-coder:latest', '--', prompt],
+    buildArgs: (prompt, opts) => ['run', opts.targetSubModel || 'qwen3:14b', prompt],
     httpFallback: 'http://127.0.0.1:11434/v1',
-    description: '调用本机 Ollama 离线开源模型，零成本与高隐私',
+    description: '优先通过 HTTP API 调用本机 Ollama 离线开源模型（无 ANSI 乱码），零成本高隐私',
   },
 ];
+
+export function resolveBridgeDef(idOrModelId) {
+  if (typeof idOrModelId !== 'string') return null;
+  const raw = idOrModelId.trim().toLowerCase();
+  if (!raw) return null;
+  const stripped = raw.startsWith('bridge/') ? raw.slice('bridge/'.length) : raw;
+  for (const def of BRIDGE_DEFS) {
+    if (
+      def.id.toLowerCase() === stripped ||
+      def.modelId.toLowerCase() === raw ||
+      def.modelId.toLowerCase() === `bridge/${stripped}` ||
+      (Array.isArray(def.aliases) && def.aliases.includes(stripped))
+    ) {
+      return def;
+    }
+  }
+  return null;
+}
+
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+function stripAnsi(str) {
+  return String(str || '').replace(ANSI_ESCAPE_RE, '').trim();
+}
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BRIDGE_DEF_MAP = new Map(BRIDGE_DEFS.map((b) => [b.id, b]));
@@ -119,6 +159,16 @@ const SAFE_ENV_KEYS_UPPER = new Set([
   'PATHEXT',
   'NUMBER_OF_PROCESSORS',
   'OS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'CODEX_HOME',
+  'CLAUDE_CONFIG_DIR',
+  'OLLAMA_HOST',
+  'OLLAMA_MODELS',
+  'SSL_CERT_FILE',
+  'NODE_EXTRA_CA_CERTS',
 ]);
 
 const STATUS_CACHE_TTL_MS = 30_000;
@@ -128,14 +178,40 @@ const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 300_000;
 
 export class AgentBridgeService {
-  constructor({ db, kernel, trajectory, defaultMaxDepth = 4 } = {}) {
+  constructor({ db, kernel, trajectory, antigravity = null, defaultMaxDepth = 4 } = {}) {
     this.db = db;
     this.kernel = kernel;
     this.trajectory = trajectory;
+    this.antigravity = antigravity;
     this.defaultMaxDepth = Math.max(1, Math.floor(Number(defaultMaxDepth) || 4));
     this.overrides = new Map(); // id -> { binaryPath, httpEndpoint, enabled }
     this._statusCache = new Map(); // id -> { status, expiresAt }
+    this._defaultOllamaModel = 'qwen3:14b';
     this._loadOverrides();
+  }
+
+  setAntigravity(svc) {
+    this.antigravity = svc;
+    this.clearCache('antigravity');
+  }
+
+  async syncOllamaDefaultModel() {
+    const override = this.overrides.get('ollama') || {};
+    const endpoint = (override.httpEndpoint || 'http://127.0.0.1:11434/v1').replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${endpoint}/api/tags`, { signal: AbortSignal.timeout(2000) });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const first = data?.models?.[0]?.name;
+      if (typeof first === 'string' && first.trim()) {
+        this._defaultOllamaModel = first.trim();
+        this.clearCache('ollama');
+        return this._defaultOllamaModel;
+      }
+    } catch {
+      // Ollama not reachable; keep default
+    }
+    return null;
   }
 
   _loadOverrides() {
@@ -231,17 +307,32 @@ export class AgentBridgeService {
     const override = this.overrides.get(id) || {};
     const customPath = override.binaryPath;
     const foundPath = customPath || locateBinary(def.binary);
+    const connectReady = id === 'antigravity' && Boolean(this.antigravity?.isConfigured?.());
+    const cliInstalled = Boolean(foundPath);
+    const installed = cliInstalled || connectReady;
+    const mode = cliInstalled && connectReady
+      ? 'cli+connect-ready'
+      : connectReady
+        ? 'connect-http-ready'
+        : cliInstalled
+          ? 'cli-ready'
+          : override.httpEndpoint
+            ? 'http-configured'
+            : 'not-installed';
     const status = {
       id: def.id,
       name: def.name,
       modelId: def.modelId,
       binary: def.binary,
       description: def.description,
-      installed: Boolean(foundPath),
+      installed,
+      cliInstalled,
+      connectReady,
       binaryPath: foundPath || null,
       httpEndpoint: override.httpEndpoint || def.httpFallback || null,
       enabled: override.enabled !== false,
-      mode: foundPath ? 'cli-ready' : override.httpEndpoint ? 'http-configured' : 'not-installed',
+      mode,
+      ...(id === 'ollama' ? { defaultSubModel: this._defaultOllamaModel } : {}),
     };
     this._statusCache.set(id, {
       status,
@@ -332,8 +423,106 @@ export class AgentBridgeService {
       });
     }
 
-    if (status.installed && status.binaryPath) {
-      const args = def.buildArgs(promptStr, { sandboxMode, targetSubModel: validatedSubModel, workspacePath });
+    if (bridgeId === 'antigravity' && !status.cliInstalled && status.connectReady && this.antigravity) {
+      try {
+        const agRes = await this.antigravity.sendPrompt({
+          prompt: promptStr,
+          model: validatedSubModel || null,
+          tags: ['omniagent', `caller:${caller}`],
+          signal,
+        });
+        if (this.trajectory && sessionId) {
+          this.trajectory.append({
+            sessionId,
+            runId,
+            eventType: 'bridge_call_end',
+            modelId: status.modelId,
+            actor: status.name,
+            summary: `Antigravity ConversationService created conversation ${agRes.conversationId || ''} in ${agRes.durationMs}ms`,
+            payload: { bridgeId, mode: 'connect-http', conversationId: agRes.conversationId, callChain: nextChain },
+          });
+        }
+        return {
+          ok: true,
+          mode: 'connect-http',
+          bridgeId,
+          modelId: status.modelId,
+          name: status.name,
+          conversationId: agRes.conversationId,
+          runState: agRes.runState,
+          callChain: nextChain,
+          content: agRes.content,
+          durationMs: agRes.durationMs,
+        };
+      } catch (err) {
+        if (err.name === 'AbortError' || !allowSimulateFallback) throw err;
+        const durationMs = Date.now() - startedAt;
+        return {
+          ok: false,
+          mode: 'connect-error',
+          bridgeId,
+          modelId: status.modelId,
+          name: status.name,
+          callChain: nextChain,
+          content: `[Antigravity ConversationService invocation failed: ${err.message}]`,
+          error: err.message,
+          durationMs,
+        };
+      }
+    }
+
+    if (bridgeId === 'ollama' && status.httpEndpoint) {
+      const ollamaBase = status.httpEndpoint.replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
+      const ollamaModel = validatedSubModel || this._defaultOllamaModel || 'qwen3:14b';
+      try {
+        const timeoutSignal = AbortSignal.timeout(safeTimeoutMs);
+        const reqSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+        const httpRes = await fetch(`${ollamaBase}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: reqSignal,
+          body: JSON.stringify({
+            model: ollamaModel,
+            stream: false,
+            messages: [{ role: 'user', content: promptStr }],
+          }),
+        });
+        if (httpRes.ok) {
+          const data = await httpRes.json();
+          const durationMs = Date.now() - startedAt;
+          const content = stripAnsi(data?.message?.content || '');
+          if (this.trajectory && sessionId) {
+            this.trajectory.append({
+              sessionId,
+              runId,
+              eventType: 'bridge_call_end',
+              modelId: status.modelId,
+              actor: status.name,
+              summary: `Ollama HTTP (${ollamaModel}) finished in ${durationMs}ms`,
+              payload: { bridgeId, mode: 'live-http', model: ollamaModel, callChain: nextChain, durationMs },
+            });
+          }
+          return {
+            ok: true,
+            mode: 'live-http',
+            bridgeId,
+            modelId: status.modelId,
+            name: status.name,
+            subModel: ollamaModel,
+            callChain: nextChain,
+            content,
+            durationMs,
+          };
+        }
+      } catch (err) {
+        if (err.name === 'AbortError' && signal?.aborted) throw err;
+        // Fall through to CLI if HTTP API is unavailable
+      }
+    }
+
+    if (status.cliInstalled && status.binaryPath) {
+      const effectiveSubModel = bridgeId === 'ollama' ? (validatedSubModel || this._defaultOllamaModel || 'qwen3:14b') : validatedSubModel;
+      const args = def.buildArgs(promptStr, { sandboxMode, targetSubModel: effectiveSubModel, workspacePath });
       try {
         const res = await runProcess(status.binaryPath, args, {
           cwd: path.resolve(workspacePath),
@@ -342,7 +531,7 @@ export class AgentBridgeService {
           env: buildSafeEnv({ nextChain, caller }),
         });
         const durationMs = Date.now() - startedAt;
-        const output = (res.stdout || res.stderr || '').trim();
+        const output = stripAnsi(res.stdout || res.stderr || '');
         if (this.trajectory && sessionId) {
           this.trajectory.append({
             sessionId,
@@ -480,7 +669,11 @@ model = "deepseek/deepseek-v4"`,
       antigravityRule: `# 放入 Antigravity / GEMINI.md 规则，即可让订阅制 Gemini 通过 OmniAgent 调用 Codex / DeepSeek Harness
 When a task benefits from Codex precision patching or DeepSeek Harness models:
 - POST ${base}/api/v1/bridges/codex/invoke with {"prompt": "...", "sandboxMode": "workspace-write"}
-- POST ${base}/api/v1/bridges/deepseek-harness/invoke with {"prompt": "...", "targetSubModel": "deepseek-v4-reasoner"}`,
+- POST ${base}/api/v1/bridges/deepseek-harness/invoke with {"prompt": "...", "targetSubModel": "deepseek-v4-reasoner"}
+# Antigravity ConversationService 反向接入接口:
+- GET  ${base}/api/v1/antigravity/status?probe=1
+- GET  ${base}/api/v1/antigravity/conversations
+- POST ${base}/api/v1/antigravity/invoke with {"prompt": "...", "model": "flash"}`,
     };
   }
 }
@@ -633,6 +826,12 @@ function locateBinary(binName) {
       extraCandidates.push(path.join(localAppData, 'Programs', 'Ollama', 'ollama.exe'));
     } else if (binName === 'claude' && appData) {
       extraCandidates.push(path.join(appData, 'npm', 'claude.cmd'));
+    } else if (binName === 'agy') {
+      if (process.env.AGY_CLI_PATH && path.isAbsolute(process.env.AGY_CLI_PATH)) {
+        extraCandidates.push(process.env.AGY_CLI_PATH);
+      }
+      if (appData) extraCandidates.push(path.join(appData, 'npm', 'agy.cmd'));
+      if (localAppData) extraCandidates.push(path.join(localAppData, 'Programs', 'agy', 'agy.exe'));
     }
 
     for (const candidate of extraCandidates) {

@@ -112,6 +112,48 @@ const DEFAULT_MODELS = [
   },
   // Google / Gemini / Antigravity
   {
+    id: 'google/gemini-4-neon',
+    providerId: 'google',
+    displayName: 'Gemini 4 Neon (Antigravity)',
+    modelName: 'gemini-4-neon',
+    tier: 'flagship',
+    contextWindow: 1000000,
+    inputPricePerM: 2.0,
+    outputPricePerM: 12.0,
+    cacheReadPricePerM: 0.4,
+    capabilities: ['antigravity', 'reasoning', 'architecture', 'coding', 'long-context', 'tools'],
+    strengths: 'Flagship Antigravity Gemini reasoning model (Low/Medium/High/Extra thinking).',
+    latencyMs: 1150,
+  },
+  {
+    id: 'google/gemini-4-carbon',
+    providerId: 'google',
+    displayName: 'Gemini 4 Carbon (Antigravity)',
+    modelName: 'gemini-4-carbon',
+    tier: 'flagship',
+    contextWindow: 1000000,
+    inputPricePerM: 1.5,
+    outputPricePerM: 10.0,
+    cacheReadPricePerM: 0.35,
+    capabilities: ['antigravity', 'long-context', 'architecture', 'coding', 'tools'],
+    strengths: 'Frontier Antigravity Gemini model for deep planning and synthesis.',
+    latencyMs: 1020,
+  },
+  {
+    id: 'google/gemini-4-hydrogen',
+    providerId: 'google',
+    displayName: 'Gemini 4 Hydrogen (Antigravity)',
+    modelName: 'gemini-4-hydrogen',
+    tier: 'economy',
+    contextWindow: 1000000,
+    inputPricePerM: 0.2,
+    outputPricePerM: 0.8,
+    cacheReadPricePerM: 0.05,
+    capabilities: ['antigravity', 'fast', 'long-context', 'coding', 'tools'],
+    strengths: 'Fast Antigravity Gemini executor model available across all plans.',
+    latencyMs: 390,
+  },
+  {
     id: 'google/gemini-pro',
     providerId: 'google',
     displayName: 'Gemini 2.5 Pro',
@@ -359,7 +401,36 @@ export class ModelRegistry {
     this.db = db;
     this.vault = vault;
     this.lastLatencies = new Map();
+    this._ollamaInstalledModels = null; // null = not probed yet; Set = exact installed model tags
+    this._ollamaSyncedAt = 0;
     this.seedDefaults();
+  }
+
+  async syncOllamaModels({ force = false, timeoutMs = 2000 } = {}) {
+    if (!force && this._ollamaInstalledModels !== null && Date.now() - this._ollamaSyncedAt < 30_000) {
+      return [...this._ollamaInstalledModels];
+    }
+    const prov = this.getProviderWithSecret('ollama');
+    if (!prov || !prov.enabled) return [];
+    const base = (prov.baseUrl || 'http://127.0.0.1:11434/v1').replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) return [];
+      const data = await res.json();
+      const set = new Set();
+      for (const m of data?.models || []) {
+        if (typeof m?.name === 'string' && m.name.trim()) {
+          set.add(m.name.trim().toLowerCase());
+        }
+      }
+      this._ollamaInstalledModels = set;
+      this._ollamaSyncedAt = Date.now();
+      return [...set];
+    } catch {
+      this._ollamaInstalledModels = new Set();
+      this._ollamaSyncedAt = Date.now();
+      return [];
+    }
   }
 
   seedDefaults() {
@@ -765,7 +836,7 @@ export class ModelRegistry {
     const decrypted = this.vault ? this.vault.decrypt(r.api_key_value) : (r.api_key_value || '');
     const apiKey = (decrypted && decrypted.trim()) || (envVal && envVal.trim()) || '';
     const providerEnabled = Boolean(r.provider_enabled ?? 1);
-    const liveReady = isProviderLiveReady({
+    let liveReady = isProviderLiveReady({
       id: r.provider_id,
       kind: r.provider_kind,
       baseUrl: r.provider_base_url,
@@ -773,6 +844,10 @@ export class ModelRegistry {
       enabled: providerEnabled,
       apiKey,
     });
+    if (liveReady && r.provider_id === 'ollama' && this._ollamaInstalledModels instanceof Set) {
+      const modelNameLower = String(r.model_name || '').trim().toLowerCase();
+      liveReady = this._ollamaInstalledModels.has(modelNameLower) || this._ollamaInstalledModels.has(`${modelNameLower}:latest`);
+    }
     const probe = this.lastLatencies.get(r.provider_id);
     return {
       id: r.id,

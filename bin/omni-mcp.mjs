@@ -25,12 +25,13 @@ console.log = (...args) => console.error(...args);
 console.info = (...args) => console.error(...args);
 console.warn = (...args) => console.error(...args);
 
+import { PLATFORM_VERSION } from '../src/core/version.mjs';
 import { CodeIntelService } from '../src/core/code-intel.mjs';
 import { SecurityAuditService } from '../src/core/security-audit.mjs';
 import { createOmniPlatform } from '../src/server.mjs';
 
 const SERVER_NAME = 'omniagent-mcp';
-const SERVER_VERSION = '7.0.0';
+const SERVER_VERSION = PLATFORM_VERSION;
 const OMNI_URL = (process.env.OMNI_URL || 'http://127.0.0.1:3880').replace(/\/+$/, '');
 const OMNI_CALLER = (process.env.OMNI_CALLER || 'codex').trim() || 'codex';
 const OMNI_OFFLINE = process.env.OMNI_MCP_OFFLINE === '1';
@@ -43,14 +44,18 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'omni_call_model',
-    description: 'Directly invoke any registered API model, local Ollama model (e.g. ollama/qwen3:14b), or bridge model (e.g. bridge/claude-code) via OmniAgent.',
+    description: 'Directly invoke any registered API model, local Ollama model (e.g. ollama/qwen3:14b), or bridge model (e.g. bridge/claude-code, bridge/antigravity) via OmniAgent.',
     inputSchema: {
       type: 'object',
       properties: {
-        modelId: { type: 'string', description: 'Model ID, e.g. ollama/qwen3:14b, deepseek/deepseek-v4, bridge/claude-code.' },
+        modelId: { type: 'string', description: 'Model ID (alias: model), e.g. ollama/qwen3:14b, deepseek/deepseek-v4, bridge/claude-code.' },
+        model: { type: 'string', description: 'Optional alias for modelId.' },
         prompt: { type: 'string', description: 'Prompt text to send to the model.' },
+        systemPrompt: { type: 'string', description: 'Optional system prompt.' },
+        temperature: { type: 'number', description: 'Optional sampling temperature.' },
+        maxTokens: { type: 'integer', description: 'Optional maximum output tokens.' },
       },
-      required: ['modelId', 'prompt'],
+      required: ['prompt'],
     },
   },
   {
@@ -173,6 +178,50 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: 'omni_antigravity_status',
+    description: 'Check Google Antigravity ConversationService (Connect HTTP+JSON) and agy CLI status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        probe: { type: 'boolean', description: 'Perform a live read-only ListConversations health probe.' },
+      },
+    },
+  },
+  {
+    name: 'omni_antigravity_conversations',
+    description: 'Manage local Google Antigravity conversations (list, get, create, update, delete) via documented ConversationService.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'create', 'update', 'delete'] },
+        conversationId: { type: 'string' },
+        title: { type: 'string' },
+        model: { type: 'string' },
+        prompt: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        annotations: { type: 'object' },
+        pageSize: { type: 'integer' },
+        includeArchived: { type: 'boolean' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'omni_antigravity_send',
+    description: 'Submit a task prompt to Google Antigravity via ConversationService (or agy CLI fallback) with anti-loop safety.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        title: { type: 'string' },
+        model: { type: 'string' },
+        caller: { type: 'string' },
+        callChain: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['prompt'],
+    },
+  },
 ];
 
 let localPlatform = null;
@@ -209,16 +258,14 @@ function textResult(data, isError = false) {
 
 function isNetworkUnavailableError(err) {
   if (!err) return false;
-  const msg = String(err.message || '');
+  // Never treat request timeouts / aborts as "daemon offline" (would duplicate expensive side effects).
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return false;
   const code = err.cause?.code || err.code || '';
-  return (
-    code === 'ECONNREFUSED' ||
-    code === 'ECONNRESET' ||
-    code === 'ETIMEDOUT' ||
-    code === 'ENOTFOUND' ||
-    err.name === 'TypeError' ||
-    /fetch failed|ECONNREFUSED|timeout/i.test(msg)
-  );
+  if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EHOSTUNREACH') {
+    return true;
+  }
+  const msg = String(err.message || '');
+  return err.name === 'TypeError' && /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(msg);
 }
 
 async function callHttpGateway(rpcId, toolName, args) {
@@ -299,12 +346,18 @@ async function executeLocalTool(toolName, args) {
     return { apiModels: services.registry.listModels(), bridges: services.agentBridge.detectAll() };
   }
   if (toolName === 'omni_call_model') {
-    if (typeof args.modelId !== 'string' || typeof args.prompt !== 'string') {
-      throw new Error('Invalid params: modelId and prompt strings are required');
+    const effectiveModelId = typeof args.modelId === 'string' && args.modelId.trim()
+      ? args.modelId.trim()
+      : (typeof args.model === 'string' && args.model.trim() ? args.model.trim() : '');
+    if (!effectiveModelId || typeof args.prompt !== 'string') {
+      throw new Error('Invalid params: modelId (or model) and prompt strings are required');
     }
     return await services.adapters.invoke({
-      modelId: args.modelId,
+      modelId: effectiveModelId,
+      systemPrompt: typeof args.systemPrompt === 'string' ? args.systemPrompt : '',
       messages: [{ role: 'user', content: args.prompt }],
+      temperature: Number.isFinite(Number(args.temperature)) ? Number(args.temperature) : 0.2,
+      maxTokens: Number.isFinite(Number(args.maxTokens)) ? Math.max(1, Math.min(128000, Math.floor(Number(args.maxTokens)))) : 2048,
       rules: services.configImporter.listRules(),
       caller: OMNI_CALLER,
     });
@@ -375,6 +428,44 @@ async function executeLocalTool(toolName, args) {
     return services.knowledge.search(args.query ?? '', {
       collection: args.collection ?? null,
       topK: args.topK ?? 6,
+    });
+  }
+  if (toolName === 'omni_antigravity_status') {
+    return await services.antigravity.getStatus({ probe: Boolean(args.probe) });
+  }
+  if (toolName === 'omni_antigravity_conversations') {
+    const action = String(args.action || 'list').toLowerCase();
+    if (action === 'list') {
+      return await services.antigravity.listConversations({
+        pageSize: args.pageSize || 20,
+        tags: Array.isArray(args.tags) ? args.tags : null,
+        includeArchived: Boolean(args.includeArchived),
+      });
+    }
+    if (action === 'get') return await services.antigravity.getConversation(args.conversationId);
+    if (action === 'create') {
+      return await services.antigravity.createConversation({
+        title: args.title || '',
+        model: args.model || null,
+        tags: Array.isArray(args.tags) ? args.tags : null,
+        prompt: args.prompt ?? null,
+      });
+    }
+    if (action === 'update') return await services.antigravity.updateConversation(args.conversationId, args.annotations || {});
+    if (action === 'delete') return await services.antigravity.deleteConversation(args.conversationId);
+    throw new Error(`Invalid action: ${action}`);
+  }
+  if (toolName === 'omni_antigravity_send') {
+    if (typeof args.prompt !== 'string' || !args.prompt.trim()) {
+      throw new Error('Invalid params: prompt string is required');
+    }
+    return await services.agentBridge.invokeBridge({
+      bridgeId: 'antigravity',
+      prompt: args.prompt,
+      targetSubModel: args.model || null,
+      caller: args.caller || OMNI_CALLER,
+      callChain: Array.isArray(args.callChain) ? args.callChain : null,
+      workspacePath: targetDir,
     });
   }
 

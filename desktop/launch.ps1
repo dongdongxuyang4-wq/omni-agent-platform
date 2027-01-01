@@ -66,7 +66,7 @@ $browser = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($browser) {
     New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
-    $args = @(
+    $browserArgs = @(
         "--app=$url",
         "--user-data-dir=`"$profileDir`"",
         "--window-size=1440,920",
@@ -74,7 +74,7 @@ if ($browser) {
         "--no-first-run",
         "--no-default-browser-check"
     )
-    Start-Process -FilePath $browser -ArgumentList ($args -join ' ')
+    Start-Process -FilePath $browser -ArgumentList ($browserArgs -join ' ')
 } else {
     Start-Process $url
 }

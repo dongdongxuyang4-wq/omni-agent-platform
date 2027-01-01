@@ -843,15 +843,20 @@ export class MultiModelCoordinator {
    */
   async handoff({ sessionId, fromRunId = null, fromModelId, toModelId, reason = '', summary = '' }) {
     this._getSession(sessionId);
-    const target = this.registry.getModel(toModelId);
-    if (!target) throw new Error(`Target handoff model not found: ${toModelId}`);
+    const { model: target } = this.router.selectModel({ explicitModelId: toModelId, role: 'orchestrator' });
+    const resolvedFromRegistry = this.registry.getModel(toModelId);
+    const resolvedBridge = String(toModelId || '').startsWith('bridge/') && target?.isBridge ? target : null;
+    if (!resolvedFromRegistry && !resolvedBridge) {
+      throw new Error(`Target handoff model not found: ${toModelId}`);
+    }
+    const finalTarget = resolvedFromRegistry || resolvedBridge;
 
     const now = new Date().toISOString();
     this.db.raw.prepare('UPDATE sessions SET root_model_id = ?, updated_at = ? WHERE id = ?')
-      .run(target.id, now, sessionId);
+      .run(finalTarget.id, now, sessionId);
 
     const handoffContent = [
-      `[Handoff] ${fromModelId || 'current'} → ${target.id}`,
+      `[Handoff] ${fromModelId || 'current'} → ${finalTarget.id}`,
       reason ? `Reason: ${reason}` : null,
       summary ? `Preserved Context:\n${summary}` : null,
     ].filter(Boolean).join('\n');
@@ -861,9 +866,9 @@ export class MultiModelCoordinator {
       VALUES (?, 'system', ?, ?, ?, ?)
     `).run(
       sessionId,
-      target.id,
+      finalTarget.id,
       handoffContent,
-      JSON.stringify({ event: 'model_handoff', fromRunId, fromModelId: fromModelId || null, toModelId: target.id, reason }),
+      JSON.stringify({ event: 'model_handoff', fromRunId, fromModelId: fromModelId || null, toModelId: finalTarget.id, reason }),
       now
     );
 
@@ -871,12 +876,12 @@ export class MultiModelCoordinator {
       sessionId,
       runId: fromRunId,
       eventType: 'model_handoff',
-      modelId: target.id,
+      modelId: finalTarget.id,
       actor: fromModelId || 'orchestrator',
-      summary: `Handoff ${fromModelId || 'current'} → ${target.id} (${reason || 'context preserved'})`,
-      payload: { fromModelId, toModelId: target.id, reason, summary },
+      summary: `Handoff ${fromModelId || 'current'} → ${finalTarget.id} (${reason || 'context preserved'})`,
+      payload: { fromModelId, toModelId: finalTarget.id, reason, summary },
     });
 
-    return { sessionId, fromModelId, toModelId: target.id, reason, preservedSummary: summary };
+    return { sessionId, fromModelId, toModelId: finalTarget.id, reason, preservedSummary: summary };
   }
 }

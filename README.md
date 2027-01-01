@@ -20,7 +20,8 @@
 | **Prompt Studio 版本工坊 & A/B 试跑** (`src/core/prompts.mjs`) | 内置 6 套专家模板（`arch-review` / `security-audit` / `pr-code-review` / `root-cause-debug` / `api-spec-design` / `exec-summary-zh`）；支持不可变版本历史、内置保护、**严格变量渲染**（缺失校验）、**LCS Diff** 与 **并发 A/B 对比试跑** |
 | **可观测 Trace 瀑布图、异常检测与 OTLP 导出** (`src/core/observability.mjs`) | 记录 `obs_spans` 链路与耗时/Token/成本指标；内置 **p50 / p95 / p99** 延迟分位计算（R-7 线性插值）、四类异常检测（`cost_spike` / `error_rate` / `latency` / `cache_drop`）与 **OpenTelemetry OTLP/JSON** 标准导出 |
 | **纯 JS 代码依赖图谱与静态分析引擎** (`src/core/code-intel.mjs`) | 支持 `.mjs`/`.js`/`.cjs`/`.ts`/`.tsx`/`.jsx`/`.py`；零依赖解析导入图、**Tarjan 强连通分量循环依赖检测**、复杂度与耦合度热点排行（`hotspots`）、符号模糊检索（`searchSymbols`） |
-| **战报导出、模块化路由与原生工具扩充** | **自包含 HTML / Markdown / JSON 战报导出**（`src/core/exporter.mjs`，零 CDN / 零内联 JS）；模块化子路由 `src/api/routes-v7.mjs`；**18 个原生 ReAct 工具**（新增 `knowledge_search` / `memory_recall` / `memory_save`）；**15 个 CLI 子命令**（新增 `rag` / `memory` / `prompts` / `code-intel` / `traces`） |
+| **战报导出、模块化路由与原生工具扩充** | **自包含 HTML / Markdown / JSON 战报导出**（`src/core/exporter.mjs`，零 CDN / 零内联 JS）；模块化子路由 `src/api/routes-v7.mjs`；**18 个原生 ReAct 工具**（新增 `knowledge_search` / `memory_recall` / `memory_save`）；**18 个 CLI 子命令**（新增 `antigravity` / `mcp` / `security` / `rag` / `memory` / `prompts` / `code-intel` / `traces`） |
+| **Google Antigravity 完整接口与 14 工具 MCP** (`src/orchestration/antigravity-client.mjs`, `bin/omni-mcp.mjs`) | 直连文档化 `product.v1.ConversationService`（Connect HTTP+JSON，`lsAddress` loopback SSRF 校验 + CSRF Token Vault 加密与脱敏）；提供 `/api/v1/antigravity/*` 全量 REST API、Web UI 会话面板、独立 stdio MCP 服务（`omni-mcp`，在线 HTTP / 离线进程内双模式，**HTTP 与 stdio 14 工具完全对齐**）、`google/gemini-4-{neon,carbon,hydrogen}` 模型条目；Ollama 桥接优先走 HTTP `/api/chat`（自动同步 `/api/tags` 与真实 `liveReady` 状态） |
 
 ### v6.0 核心编排与底座能力（全量保留）
 
@@ -56,7 +57,7 @@ powershell -ExecutionPolicy Bypass -File desktop/stop.ps1
 
 ## CLI 无头模式 (`omni`)
 
-v7.0 Ω 在 `bin/omni.mjs` 收敛了 **15 个功能子命令**（另含 `help`）：
+v7.0 Ω 在 `bin/omni.mjs` 收敛了 **18 个功能子命令**（另含 `help`）：
 
 | 子命令 | 说明 |
 | --- | --- |
@@ -64,6 +65,9 @@ v7.0 Ω 在 `bin/omni.mjs` 收敛了 **15 个功能子命令**（另含 `help`�
 | `swarm` | 加载预设阵型或自定义 DAG，运行多智能体并行协同任务 |
 | `eval` | 执行内置/自定义基准套件并发矩阵评测，输出 Pareto 排名与对比结果 |
 | `doctor` | 诊断 Node 版本、数据库迁移、密钥箱状态、本机桥接 CLI 与供应商连通性 |
+| `security` | 运行实时安全态势审计与工作区密钥扫描（支持 `--json` / `--markdown` / `--root`） |
+| `antigravity` | Google Antigravity `ConversationService` 管理：`status [--probe]` / `list` / `get` / `create` / `update` / `delete` / `send` |
+| `mcp` | 启动独立 stdio MCP 服务 (`mcp stdio`) 或查看 14 个工具清单 (`mcp tools`) |
 | `diff` | 对比两次会话/运行的轨迹、模型切换、成本与耗时差异 |
 | `bridges` | 探测本机订阅制 CLI 桥接状态并导出反向接入配置 |
 | `models` | 列出已注册模型与 LIVE/SIM 状态 |

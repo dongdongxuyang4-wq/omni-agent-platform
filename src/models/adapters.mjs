@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { isProviderLiveReady } from './registry.mjs';
-import { BRIDGE_DEFS } from '../orchestration/agent-bridge.mjs';
+import { BRIDGE_DEFS, resolveBridgeDef } from '../orchestration/agent-bridge.mjs';
 
 /**
  * Structured provider error carrying retry, failover, and diagnostic metadata.
@@ -866,7 +866,7 @@ export class ModelAdapterService {
 
   _resolveBridge(modelId) {
     if (!String(modelId || '').startsWith('bridge/') || !this.agentBridge) return null;
-    const def = BRIDGE_DEFS.find((b) => b.modelId === modelId);
+    const def = resolveBridgeDef(modelId);
     if (!def) return null;
     if (typeof this.agentBridge.getBridgeStatus === 'function') {
       return this.agentBridge.getBridgeStatus(def.id);
@@ -963,10 +963,23 @@ export class ModelAdapterService {
     // Fast single-bridge lookup for `bridge/*` subscription CLI models
     const bridgeMatch = this._resolveBridge(modelId);
     if (bridgeMatch) {
-      const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+      const promptParts = [];
+      if (systemPrompt && String(systemPrompt).trim()) {
+        promptParts.push(`[System Instructions]\n${String(systemPrompt).trim()}`);
+      }
+      if (Array.isArray(messages) && messages.length > 1) {
+        const transcript = messages
+          .map((m) => `${String(m.role || 'user').toUpperCase()}: ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')}`)
+          .join('\n\n');
+        promptParts.push(`[Conversation History]\n${transcript}`);
+      } else {
+        const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+        if (lastUser) promptParts.push(typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser));
+      }
+      const bridgePrompt = promptParts.join('\n\n');
       const res = await this.agentBridge.invokeBridge({
         bridgeId: bridgeMatch.id,
-        prompt: lastUser,
+        prompt: bridgePrompt,
         workspacePath,
         sandboxMode,
         caller,
@@ -975,15 +988,25 @@ export class ModelAdapterService {
         runId,
         allowSimulateFallback,
       });
+      if (!res.ok) {
+        throw new ProviderError(res.error || res.content || `Bridge "${bridgeMatch.id}" invocation failed`, {
+          providerId: 'cli-bridge',
+          modelId: bridgeMatch.modelId,
+          status: res.mode === 'connect-error' ? 502 : 503,
+          code: res.mode || 'bridge_error',
+          retryable: false,
+          shouldFailover: false,
+        });
+      }
       const { usage, cacheHitRate } = this._normalizeUsage(
-        { fallbackInputTokens: this.contextManager.estimateTokens(lastUser) },
+        { fallbackInputTokens: this.contextManager.estimateTokens(bridgePrompt) },
         res.content,
         [],
         ''
       );
       return {
         mode: res.mode,
-        modelId,
+        modelId: bridgeMatch.modelId,
         providerId: 'cli-bridge',
         content: res.content,
         reasoningContent: '',

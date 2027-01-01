@@ -1,4 +1,4 @@
-import { BRIDGE_DEFS } from '../orchestration/agent-bridge.mjs';
+import { BRIDGE_DEFS, resolveBridgeDef } from '../orchestration/agent-bridge.mjs';
 
 const ROLE_CAPABILITY_MAP = {
   orchestrator: { architecture: 22, planning: 20, subagents: 18, reasoning: 16, tools: 12 },
@@ -26,7 +26,7 @@ export class ModelRouter {
 
   _resolveBridgeModel(modelId) {
     if (!String(modelId || '').startsWith('bridge/') || !this.agentBridge) return null;
-    const def = BRIDGE_DEFS.find((b) => b.modelId === modelId);
+    const def = resolveBridgeDef(modelId);
     if (!def) return null;
     const status = typeof this.agentBridge.getBridgeStatus === 'function'
       ? this.agentBridge.getBridgeStatus(def.id)
